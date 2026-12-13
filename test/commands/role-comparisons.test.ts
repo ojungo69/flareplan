@@ -344,6 +344,7 @@ it.each([
   ["Our existing provider handles translation for invoices.", "translate support tickets"],
   ["Ticket summarization is handled by our existing provider. Route language model requests.", "summarize reports"],
   ["Invoice translation is handled by our existing provider.", "translate support tickets"],
+  ["All ticket summarization is handled by our existing provider.", "summarize invoices"],
   ["Our existing provider summarizes invoices.", "summarize monthly reports"],
   ["Our existing provider handles translation for invoices.", "translate invoices and translate support tickets"],
   ["Our existing provider handles translation for invoices.", "translate invoices and support tickets"],
@@ -360,6 +361,9 @@ it.each([
   ["Our existing provider handles translation for invoices.", "translate invoices"],
   ["Our existing provider summarizes invoices.", "summarize the invoices"],
   ["Ticket summarization is handled by our existing provider.", "summarize tickets"],
+  ["All summarization is handled by our existing provider.", "summarize tickets"],
+  ["All ticket summarization is handled by our existing provider.", "summarize tickets"],
+  ["All translation is handled by our existing provider.", "translate invoices"],
   ["Invoice translation is handled by our existing provider.", "translate invoices"],
   ["Our existing provider handles translation for invoices and reports.", "translate reports"],
   ["請求書の翻訳は既存サービスが処理します。", "請求書を翻訳する"],
@@ -797,6 +801,8 @@ it.each([
   ["Expire old objects. Export a daily job report every night.", ""],
   ["Expire old objects in our bucket. No nightly scan and run a report every day.", ""],
   ["Expire old objects in R2. Do not run nightly polling but export a report every day.", ""],
+  ["Run a daily job for reports without running nightly polling.", ""],
+  ["Expire old objects. Export a report every day without a scheduled scan.", ""],
   ["バケットの期限切れオブジェクトを自動削除する。別途毎日売上を集計する。", ""],
   ["Wait for approval. Do I need scheduled polling? Also run the ledger reconciliation every night.", ""],
   ["Expire old objects. No nightly scan.", "scheduled backups"],
@@ -1000,6 +1006,7 @@ it("does not move an externally handled form onto a familiar Pages deployment", 
 
 it.each([
   "Our existing backend handles our forms for billing. Handle signup forms with Pages and prevent form spam.",
+  "Our backend handles billing forms. Pages Functions handles the contact form.",
   "Our existing backend handles billing forms and Pages handles signup forms.",
   "The existing backend handles billing forms and we handle contact forms on Pages.",
   "Handle signup forms with Pages and prevent form spam. Our existing backend handles billing forms.",
@@ -1035,6 +1042,18 @@ it.each(["受付しない", "処理しません"])("respects a rejected Pages ha
   expect(data.options.some(o => o.products.includes("pages"))).toBe(false);
 });
 
+it("asks where the same contact form should go when both Pages and our backend receive it", async () => {
+  const query = "Pages Functions handles the contact form. Our backend receives contact forms.";
+  const data = await check("", query, "--current", "pages");
+  expect(data).toMatchObject({ form_handler_conflict: { in_query: true, role_indexes: [] } });
+  expect(data.options.some(o => o.products.includes("pages"))).toBe(false);
+});
+
+it("keeps form contents and spam protection as separate requirements", async () => {
+  const data = await check("", "フォームの入力内容を受け付ける。フォームのスパムを防ぐ。", "--current", "pages");
+  expect(data.options[0]).toMatchObject({ id: "pages-form-check", products: ["pages", "turnstile"] });
+});
+
 it.each(["contact and signup form handler on Pages", "Pages handles contact and signup forms"])(
   "does not mark a mixed role complete because only one form can move in %s", async role => {
     const data = await check(role + ",form spam",
@@ -1059,7 +1078,7 @@ it.each(["フォームのボット対策処理のみ", "フォームのスパム
     expect(data.options[0]).toMatchObject({ products: ["pages", "turnstile"], mapped_role_indexes: [0] });
   });
 
-it.each(["フォームの受付", "フォームの送信内容を処理", "フォーム送信を受け付ける"])(
+it.each(["フォームの受付", "フォームの送信内容を処理", "フォーム送信を受け付ける", "フォームの入力内容を受け付ける"])(
   "still assigns a separate explicit form handler in %s", async role => {
     const data = await check(role + ",フォームのスパム", "Pagesで登録フォームを受け付ける。");
     expect(data.options[0]).toMatchObject({ products: ["pages", "turnstile"], mapped_role_indexes: [0, 1] });

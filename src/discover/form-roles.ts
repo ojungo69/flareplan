@@ -21,7 +21,7 @@ const subject = /^(?:(?!(?:and|or|but|with|for|on|by|to) )[a-z0-9+-]+ ){0,4}(?:f
 const predicate = /^(?:handles?|receives?|process(?:es)?|accepts?) /;
 const formVerb = "(?:受付|処理|受け付け)(?!しない(?!といけ|となら)|しません|ない|ません)";
 // The object of 処理 must be the form or its submission. フォームのスパム処理 is a separate job.
-const submission = "フォーム(?:の?送信(?:内容|データ|先)?)?";
+const submission = "フォーム(?:の?(?:送信(?:内容|データ|先)?|入力(?:内容|データ)))?";
 const japaneseHandler = new RegExp(submission + "[をのは]?" + formVerb);
 const receives = new RegExp("^[でがは][^。、]{0,16}" + japaneseHandler.source);
 const sentForm = new RegExp("(?:" + submission + "|送信先)[をはのが]?$");
@@ -56,7 +56,7 @@ function formName(clause: string) {
   return word;
 }
 
-const backend = /\b(?:external|existing|separate) (?:form )?backend\b|(?:外部|既存|別)の?バックエンド/g;
+const backend = /\b(?:external|existing|separate|our) (?:form )?backend\b|(?:外部|既存|別)の?バックエンド/g;
 const pages = /\bpages(?: functions)?\b/g;
 
 // Keep an enumeration like "contact and signup forms" in the same clause. The temporary

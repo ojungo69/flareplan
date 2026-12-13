@@ -39,7 +39,7 @@ export type Assignments = Map<string, Set<string>>;
 
 function passiveObject(before: string) {
   const word = /\b([a-z-]+) $/.exec(before)?.[1];
-  if (!word || /^(?:a|an|the|our|and|or|but|then|also)$/.test(word)) return [""];
+  if (!word || /^(?:a|an|the|our|all|any|every|each|and|or|but|then|also)$/.test(word)) return [""];
   // A noun modifier is often singular even when the role names a collection of items.
   return word.endsWith("s") ? [word] : [word, word + "s"];
 }

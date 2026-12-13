@@ -185,7 +185,7 @@ function separatePurpose(clause: string, caps: Set<string>) {
 // clause mentions its own timing, so one rejected schedule cannot mask another.
 function schedules(sentence: string) {
   if (!scheduled(sentence)) return [];
-  const parts = sentence.split(/[、,]| (?:and|but|also) /).filter(scheduled);
+  const parts = sentence.split(/[、,]| (?:and|but|also) | (?=without )/).filter(scheduled);
   return parts.length > 1 ? parts : [sentence];
 }
 
