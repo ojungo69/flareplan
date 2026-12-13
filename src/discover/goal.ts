@@ -8,6 +8,7 @@ import {
 } from "./model-work.ts";
 import { formPolicy, wantsFormHandler } from "./form-roles.ts";
 import { checkImplementations } from "./implementation-questions.ts";
+import { eventOutputs, eventRefusal, eventSignals } from "./event-output.ts";
 
 // Mask only explicit exclusions, leaving goals such as "never lose messages" and "prevent duplicate writes" intact.
 const code = "(?:javascript|typescript|js|script|code|workflow|worker)";
@@ -22,29 +23,38 @@ const declinedRuntime = new RegExp(runtimeJa + "(?:まない(?!といけ)|まず
 const scoped = new Set(["public-web-search", "custom-tcp-proxy", "public-http-tunnel", "browser-automation",
   "model-gateway", "identity-aware-access", "transactional-email", "inbound-email", "search-for-agents",
   "signed-object-download", "signed-object-upload", "video-storage", "web-search-routing", "managed-retrieval",
-  "streaming-ingestion", "iceberg-analytics"]);
+  "streaming-ingestion", "iceberg-analytics", ...eventSignals.map(([id]) => id)]);
 const temporaryDownload = "(?:temporary|expiring|short[- ]lived) (?:s3[- ]compatible )?download (?:links?|urls?)";
 const downloadRequest = new RegExp(String.raw`\b${temporaryDownload}\b`);
 // Match the result verb too, so "do not get ..." reaches the same refusal check as "no ...".
 const lookupVerb = "(?:(?:get(?:ting)?|fetch(?:ing)?|retriev(?:e|ing)|request(?:ing)?|return(?:ing)?|provid(?:e|ing)|obtain(?:ing)?) )?";
 const webResults = new RegExp(String.raw`\b${lookupVerb}(?:current |live |up-to-date )?(?:search )?results? from (?:the )?(?:open|public) web\b`);
-const collection = /\b(?:private|internal) (?:documents?|manuals?|handbooks?|collection|wiki)\b/;
+const collectionName = "(?:doc(?:ument)?s?|manuals?|handbooks?|collection|wiki|knowledge base)";
+const collection = new RegExp(String.raw`\b(?:our (?:own )?(?:(?:private|internal) )?|(?:private|internal) )${collectionName}\b`);
 const materials = /(?:社内|自社|非公開|内部)の?(?:文書|資料|マニュアル|ドキュメント|手順書)/;
-const privateLookup = new RegExp(String.raw`\b(?:${lookupVerb}answers? from|search(?: only)?) (?:our |the |a )?${collection.source}`);
+const searchWithin = "(?:search|look)(?: only)?(?: (?:within|in|through|across|inside))?";
+const privateLookup = new RegExp(String.raw`\b(?:${lookupVerb}answers? from|${searchWithin}) (?:the |a )?${collection.source}`);
 const lookupJa = new RegExp(materials.source + "(?:だけ|のみ)?(?:を|も|から)?検索");
-const eventRows = "(?:structured |raw )?events?(?: rows?| records?)?";
-const feed = new RegExp(String.raw`\b(?:stream ${eventRows}|(?:feed|ingest) ${eventRows} continuously) (?:to|into) (?:apache )?iceberg\b`);
-const feedJa = /イベント(?:データ|行)?を(?:継続的に|連続して) ?iceberg(?: ?テーブル)?に(?:取り込|送)/;
+const searchTarget = new RegExp(String.raw`\b${searchWithin} (?:our |the |this )?(?:own )?(?:web)?site\b`);
 const tableSubject = "(?:the |an? |our )?(?:existing )?(?:apache )?iceberg (?:tables?|datasets?|data|lake)";
 const tableQueries = "(?:run |execute )?(?:analytical |sql )?(?<!search )queries (?:on|against|over)";
 const readTable = new RegExp(String.raw`\b(?:query|analyze|${tableQueries}) ${tableSubject}\b`);
 const readTableJa = /iceberg ?(?:テーブル)?[をで](?:集計|分析|クエリ)/;
+const store = "(?:sqlite|d1|postgres(?:ql)?|mysql|sql (?:database|server))";
+const sqlOperation = "(?:(?:run|execute) )?sql (?:queries|analytics|analysis)";
+const namedStore = "(?:our |the |a )?(?:existing )?" + store;
+const storeQuery = sqlOperation + " (?:on|in|against|using) " + namedStore + "|" + store + " " + sqlOperation +
+  "|query " + namedStore + " (?:using|with) sql";
+const sqlOperationJa = "sql ?(?:での)?(?:集計|分析|クエリ)";
 const signals = [
   ["web-search-routing", "web search gateway|route web search requests", "ウェブ検索用のゲートウェイ|web ?検索のリクエストを中継"],
   ["public-web-search", webResults.source + "|(?:(?:public|live|open) )?web search(?:es| api)?|search (?:the )?(?:(?:open|public) web|internet|web)|external search providers?", "(?:公開)?(?:web|ウェブ) ?(?:検索|を検索)|インターネット(?:全体)?(?:を|の)検索|外部検索(?:プロバイダ[ー]?)?"],
   ["managed-retrieval", privateLookup.source + "|managed retrieval|semantic search", lookupJa.source + "|意味検索|セマンティック検索"],
-  ["streaming-ingestion", feed.source + "|ingest " + eventRows + " (?:to|into) (?:apache )?iceberg", feedJa.source + "(?:み|む|信)?"],
-  ["iceberg-analytics", readTable.source + "|sql (?:queries|analytics|analysis)", readTableJa.source + "|sql ?(?:での)?(?:集計|分析|クエリ)"],
+  ...eventSignals,
+  ["streaming-ingestion", "event ingestion", "イベントの取り込み"],
+  // Consume the named database with its own operation before matching an unqualified SQL refusal.
+  ["sql-relational", storeQuery, store + " ?(?:での|の|で) ?" + sqlOperationJa],
+  ["iceberg-analytics", readTable.source + "|" + sqlOperation, readTableJa.source + "|" + sqlOperationJa],
   ["model-gateway", "(?:cloudflare )?ai gateway", "ai *(?:gateway|ゲートウェイ) *(?:[はを]?(?:使用|利用))?"],
   ["identity-aware-access", "sign[ -]?in|log[ -]?in|identity[- ]aware (?:access|proxy)|identity provider|sso", "認証(?:プロキシ|プロバイダー?)?|サインイン|ログイン|sso"],
   ["search-for-agents", "(?:web)?site search|search for agents|agent-discoverable search", "サイト内検索|エージェント向けの検索"],
@@ -82,10 +92,10 @@ const groups = signals.map(([id, e, j]) => ({ id, en: signalGroup(id, "en", e), 
 const en = new RegExp(String.raw`\b(?:${groups.map(g => g.en).join("|")})\b`, "g");
 const ja = new RegExp("(?:メッセージ[をの](?=要約|翻訳|分類))?(?:" + groups.map(g => g.ja).join("|") +
   ") ?[はがをも]? ?(?:不要|禁止|不可|いらない|要らない|(?:する)?必要[はがも]?(?:ない|ありません|なし)|使わない|なしで|" +
-  "(?<=取り込)(?:まない(?!といけ|となら)|みません|まず)|しない(?!といけ|となら)|しません)", "g");
+  eventRefusal + "|しない(?!といけ|となら)|しません)", "g");
 
 // A refused role can imply a second capability. Remove its words before inferring any jobs from it.
-const repeated = new Map<string, RegExp>(groups.filter(g => scoped.has(g.id))
+const repeated = new Map<string, RegExp>(groups.filter(g => scoped.has(g.id) || g.id === "sql-relational")
   .map(g => [g.id, new RegExp(String.raw`\b${g.en}\b|${g.ja}`, "g")]));
 function withoutRepeated(text: string, declined: string[]) {
   for (const id of declined) {
@@ -170,7 +180,6 @@ function onlyMessageContent(caps: Set<string>, text: string) {
 }
 
 function eventRoles(caps: Set<string>, text: string) {
-  if (feed.test(text) || feedJa.test(text)) caps.add("streaming-ingestion");
   if (onlyMessageContent(caps, text)) caps.delete("async-messaging");
   if (/\basync messaging\b/.test(text)) caps.add("async-messaging");
   const wait = /approval|approve|承認|校了/.test(text) && /resume|pause|wait|待|再開/.test(text);
@@ -302,7 +311,7 @@ export function withoutOptionalReader(text: string) {
   return text.replace(/\boptional (?:sql )?queries\b|sql ?での(?:集計|分析)[はが](?:任意|オプション)/g, " ");
 }
 
-const otherStore = /\b(?:sqlite|d1|postgres(?:ql)?|mysql|sql (?:database|server)|relational)\b|リレーショナル/;
+const otherStore = new RegExp(String.raw`\b(?:${store}|relational)\b|リレーショナル`);
 function readsIceberg(text: string, namedBeforeExclusion: boolean) {
   // A declined writer can be the only place the user named the format of the existing tables.
   let known = namedBeforeExclusion;
@@ -369,7 +378,7 @@ function otherTransport(text: string) {
 function collectionOnly(text: string) {
   const site = text.replace(/\b(?:our |this |the )(?:own )?(?:web)?site\b/g, "site");
   const limited = /\bonly\b|(?:restricted|limited) to|だけ|のみ|限定/.test(text);
-  return limited && (collection.test(site) || materials.test(site) || /\b(?:site|knowledge base|our documents?)\b|サイト内|ナレッジベース/.test(site));
+  return limited && (collection.test(site) || materials.test(site) || /\b(?:site|knowledge base)\b|サイト内|ナレッジベース/.test(site));
 }
 
 function restrictsWeb(text: string) {
@@ -377,7 +386,7 @@ function restrictsWeb(text: string) {
   const limited = lookups.filter(collectionOnly);
   if (!limited.length) return false;
   // A clause like "only within our site" qualifies the preceding lookup.
-  const ownLookup = (part: string) => privateLookup.test(part) || lookupJa.test(part) ||
+  const ownLookup = (part: string) => privateLookup.test(part) || lookupJa.test(part) || searchTarget.test(part) ||
     /\b(?:search|query|index) (?:our|the|a|this|private|internal)\b|[内を]検索/.test(part) ||
     /\b(?:site search|search endpoint|search for agents)\b|検索エンドポイント/.test(part);
   if (!limited.every(ownLookup)) return true;
@@ -405,13 +414,23 @@ function blockedFeatures(terms: string[]) {
 function requestPart(text: string, declined: string[] = []) {
   const original = text.normalize("NFKC").toLowerCase().replace(/\s+/g, " ");
   const part = exclude(original);
-  const goal = requestedOperations(withoutRepeated(part.goal, declined), declined);
+  const deniedOutputs = eventSignals.map(([id]) => id).filter(id => part.excluded.includes(id));
+  const goal = requestedOperations(withoutRepeated(part.goal, [...declined, ...deniedOutputs]), declined);
   const restricted = goal !== part.goal || !!part.assigned.length || operations.some(([name]) => part.excluded.includes(name));
   const onlyDeclined = restricted && entirelyDeclined(original, [...declined, ...part.excluded, ...part.assigned.map(a => a.name)]);
   const blocked = blockedFeatures([...declined, ...part.excluded, ...outsideScope(goal)]);
+  const writes = eventOutputs(goal);
   // A separate recorded-video job can coexist with a live stream that must not be recorded.
   if (!declined.includes("video-storage") && requestsStorage(goal)) blocked.delete("video-storage");
-  return { original, ...part, goal, restricted, onlyDeclined, blocked };
+  return { original, ...part, goal, restricted, onlyDeclined, blocked, writes };
+}
+
+function restrictWriters(parts: ReturnType<typeof requestPart>[]) {
+  // A generic ingestion role cannot resolve a declined destination. A different named target can.
+  if (parts.some(part => part.writes.size && !part.blocked.has("streaming-ingestion"))) return;
+  for (const part of parts) {
+    if (eventSignals.some(([id]) => part.blocked.has(id))) part.blocked.add("streaming-ingestion");
+  }
 }
 
 function parsePart(part: ReturnType<typeof requestPart>, context: Context) {
@@ -423,7 +442,8 @@ function parsePart(part: ReturnType<typeof requestPart>, context: Context) {
   let declinedFeature = !goal.trim() && part.blocked.size > 0;
   const terms = localQuery(goal, (caps, phrase) => {
     specificRoles(caps, phrase, shell);
-    icebergRoles(caps, phrase, excluded.includes("streaming-ingestion") && /\biceberg\b/.test(original));
+    if (part.writes.size) caps.add("streaming-ingestion");
+    icebergRoles(caps, phrase, excluded.includes("iceberg-write"));
     modelWork(caps, phrase, part.restricted);
     embeddings.refine(caps, phrase);
     for (const id of part.blocked) if (caps.delete(id)) declinedFeature = true;
@@ -450,14 +470,16 @@ function parsePart(part: ReturnType<typeof requestPart>, context: Context) {
   const database = /\b(postgres(?:ql)?|mysql)\b/.test(goal) || terms.capabilities.has("external-db-acceleration");
   const external = database && /existing|keep|authorit|no migration|移行せず|移行しない|既存|正本/.test(goal);
   const overlaps = /overlapping intervals|任意の時間|時間帯の重複/.test(goal);
-  return { ...terms, excluded, blocked: part.blocked, ga, omit, external, overlaps, shell, comparison, declinedFeature, imageFlow: imageFlow(goal),
+  return { ...terms, excluded, blocked: part.blocked, writes: part.writes, ga, omit, external, overlaps, shell, comparison, declinedFeature, imageFlow: imageFlow(goal),
     suppliedVectors: embeddings.suppliedVectors, declinedEmbedding: embeddings.declined(goal),
     declinedModel: !terms.capabilities.size && (part.onlyDeclined || embeddings.onlyDeclined(goal)),
     formConflict: !!context.formConflict, externalHandler };
 }
 
 export function goalQuery(text: string) {
-  return parsePart(requestPart(text), {});
+  const part = requestPart(text);
+  restrictWriters([part]);
+  return parsePart(part, {});
 }
 
 function executionLimits(goal: ReturnType<typeof goalQuery>, roles: ReturnType<typeof goalQuery>[]) {
@@ -483,6 +505,7 @@ export function splitGoal(query: string, phrases: string[], ga?: boolean, curren
   const original = requestPart(query);
   const inherited = [...original.excluded.filter(id => !scoped.has(id)), ...original.blocked];
   const duties = phrases.map(text => requestPart(text, [...inherited, ...assignedRoles(text, original.assigned)]));
+  restrictWriters([original, ...duties]);
   const [originalForms, ...roleForms] = formPolicy([original, ...duties].map(part => part.original));
   const embeddings = embeddingPolicy([original, ...duties]);
   const goal = parsePart(original, { ...originalForms, existingKV, existingPages, embeddings });
@@ -498,6 +521,7 @@ export function splitGoal(query: string, phrases: string[], ga?: boolean, curren
   const images = imageLimits(parts);
   const shared = {
     ga: !!ga || parts.some(p => p.ga),
+    writes: new Set(parts.flatMap(p => [...p.writes])),
     excluded: [...new Set(parts.flatMap(p => p.excluded))],
     external: parts.some(p => p.external),
     overlaps: parts.some(p => p.overlaps),
