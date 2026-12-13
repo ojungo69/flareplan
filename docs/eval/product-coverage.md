@@ -34,9 +34,11 @@ a follow-up Action for every listing-only result.
 
 ### Check the cited facts
 
-On December 12 at 19:09 UTC, the combined check confirmed 150 distinct quotations across 95 source URLs.
-The 31 products with documented capabilities, gaps or recorded stages cite 101 passages. The 29 products
-with plan mappings cite 51 passages. Three are shared. One more citation covers an integration example. The check compared both passage and context. Two D1 quotes include a text-style selector on an external-link arrow. The displayed version of
+On December 12 at 23:21 UTC, the v0.6.0 check confirmed 161 distinct quotations across 105 source URLs.
+The 31 products with documented capabilities, gaps or recorded stages cite 102 passages. The 29 products
+with plan mappings cite 51 passages. Three are shared. Eleven more citations cover integration examples.
+The check compared both passage and context. The earlier v0.5 check at 19:09 UTC confirmed 150 citations
+across 95 pages. Two D1 quotes include a text-style selector on an external-link arrow. The displayed version of
 the arrow omits the selector and carries `link_marker_normalized: true`. The original text is still compared
 to the source.
 
@@ -86,8 +88,8 @@ reasoning, the percentage of supported Cloudflare products or an advantage over 
 ## From a lead to evidence
 
 The package includes English and Japanese workload phrases for all 217 listing IDs. The live listing indexes
-remain searchable for newly added products. The reviewed capability catalog covers 31 products and 44
-capabilities. Its [vocabulary regression](../../test/discover/catalog.test.ts) checks 587 expressions, counting
+remain searchable for newly added products. The reviewed capability catalog covers 31 products and 45
+capabilities. Its [vocabulary regression](../../test/discover/catalog.test.ts) checks 595 expressions, counting
 duplicates once per capability. That test checks the tool's own vocabulary independently of the samples above.
 
 For the requirement `同じ予約枠の二重予約を防ぐ`, a live v0.5.0 comparison with `--verify` checked nine

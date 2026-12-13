@@ -227,6 +227,38 @@ export const MUTATIONS: Mutation[] = [
     replace: 'if (false) throw new FlareplanError("E_REVISION_CONFLICT", {',
     killers: ["test/mcp/server.test.ts"],
   },
+  {
+    id: "missing-intermediary-counts",
+    what: "a role is mapped even though its required intermediary is missing from that design",
+    file: "src/discover/role-comparisons.ts",
+    find: "role.supported_by.some(has) && role.required_products.every(has)",
+    replace: "role.supported_by.some(has)",
+    killers: ["test/commands/role-comparisons.test.ts"],
+  },
+  {
+    id: "unchecked-page-promoted",
+    what: "a document the reader flagged for review appears in a role comparison",
+    file: "src/discover/role-comparisons.ts",
+    find: 'p.status === "ok" && p.suspicious_content === false',
+    replace: 'p.status === "ok"',
+    killers: ["test/commands/recommend.test.ts"],
+  },
+  {
+    id: "listing-treated-as-capability",
+    what: "a product name match supplies the same support as a documented capability",
+    file: "src/discover/role-comparisons.ts",
+    find: "const supported_alternatives = role.supported_by.filter",
+    replace: "const supported_alternatives = role.candidates.filter",
+    killers: ["test/commands/recommend.test.ts"],
+  },
+  {
+    id: "partial-example-applies",
+    what: "an integration example for two products is attached to a design that uses only one",
+    file: "src/discover/choices.ts",
+    find: "e.products.every(id => option.products.includes(id))",
+    replace: "e.products.some(id => option.products.includes(id))",
+    killers: ["test/commands/role-comparisons.test.ts"],
+  },
 ];
 
 const ROOT = fileURLToPath(new URL("..", import.meta.url));

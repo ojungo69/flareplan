@@ -88,6 +88,40 @@ describe("local MCP stdio", () => {
     expect(await readdir(tmp)).not.toContain("state");
   });
 
+  it("keeps migration research separate from a required role in the MCP response", async () => {
+    const client = await connect();
+    const { e, error } = await call(client, "recommend", {
+      query: "今の KV の読み取りを SQL に移す利点はある？", current_products: ["kv"], roles: ["key-value lookup"],
+    });
+    expect(error).toBe(false);
+    expect(e.results[0]).toMatchObject({
+      comparison_only_capabilities: ["sql-relational"], inferred_capabilities: ["key-value"],
+      baseline: { products: ["kv"], unmapped: [] },
+      options: [{ id: "reuse-kv", products: ["kv"], added: [], fit: "not_assessed" }],
+      products: expect.arrayContaining([expect.objectContaining({ slug: "d1" })]),
+    });
+    expect(await readdir(tmp)).not.toContain("attempted-network");
+    expect(await readdir(tmp)).not.toContain("state");
+  });
+
+  it("reports a partial handler assignment in MCP without exposing the names in the action", async () => {
+    const client = await connect();
+    const { e, error } = await call(client, "recommend", {
+      query: "Our existing backend handles membership forms.", current_products: ["pages"],
+      roles: ["membership and signup form handler on Pages", "form spam"],
+    });
+    expect(error).toBe(false);
+    expect(e.results[0]).toMatchObject({
+      form_handler_conflict: { in_query: false, role_indexes: [0] },
+      options: expect.arrayContaining([expect.objectContaining({
+        id: "pages-form-check", mapped_role_indexes: [1], unmapped_role_indexes: [0], fit: "not_assessed",
+      })]),
+    });
+    expect(e.actions.some(a => a.kind === "ask_user" && a.why.template === "recommend.confirm-form-handler")).toBe(true);
+    expect(JSON.stringify(e.actions)).not.toMatch(/membership|signup/);
+    expect(await readdir(tmp)).not.toContain("attempted-network");
+  });
+
   it.each([false, true])("lists and calls a catalog without a workspace (modern = %s)", async (modern) => {
     const client = await connect([], modern);
     const { tools } = await client.listTools();
@@ -104,6 +138,15 @@ describe("local MCP stdio", () => {
     expect(recommendation.e.results[0]).toMatchObject({ profile: { workers_plan: "free", project: null } });
     const roles = await call(client, "recommend", { query: "Handle two responsibilities", roles: ["object storage", "image transformation"] });
     expect(roles.e.results[0]).toMatchObject({ role_searches: [{ index: 0 }, { index: 1 }] });
+    const both = await call(client, "recommend", {
+      query: "Compare implementations", roles: ["isolated code execution", "Git repositories"], current_products: ["sandbox", "artifacts"],
+    });
+    expect(both.e.results[0]).toMatchObject({
+      baseline: { mapped_role_indexes: [0, 1], unmapped_role_indexes: [] },
+      role_comparisons: [{
+        reference: "baseline", role_index: 0, keep_products: ["artifacts"], supported_alternatives: ["dynamic-workers"], fit: "not_assessed",
+      }],
+    });
     await refused(client, "flareplan_recommend", { query: "test", roles: ["a,b"] });
     await refused(client, "flareplan_recommend", { query: "test", project: true });
     await refused(client, "flareplan_recommend", { query: "test", repo });

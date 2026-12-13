@@ -1,10 +1,21 @@
 import type { adviceEvidence } from "./advice-evidence.ts";
+import { loadCatalog } from "./catalog.ts";
+import { separateDatabaseWork } from "./implementation-questions.ts";
 import { combineRoles, dependencies, supportsRole } from "./role-search.ts";
-import { designExamples, type designs } from "./choices.ts";
+import { examplesFor, type designs } from "./choices.ts";
 
 type Option = ReturnType<typeof designs>[number];
 type Products = Awaited<ReturnType<typeof adviceEvidence>>["products"];
 type Product = Products[number];
+
+// A second store cannot supply an atomicity or consistency guarantee to a KV lookup.
+// Leave the job open until the agent separates an independent, stale-tolerant cache.
+export function requiresSeparateLookup(required: ReadonlySet<string>, parts: string[]) {
+  if (!required.has("key-value")) return false;
+  const kv = loadCatalog().products.find(p => p.id === "kv");
+  const conflicts = kv?.gaps?.map(g => g.capability).filter(id => required.has(id)) ?? [];
+  return conflicts.length > 0 && !separateDatabaseWork(parts, conflicts);
+}
 
 function coverage(slugs: string[], products: Products, required: Set<string>, individual = false) {
   const roles = slugs.map(slug => {
@@ -39,15 +50,48 @@ function complementary(products: Products, required: Set<string>, current: strin
   }
 }
 
-function chooseRoles(products: Products, current: string[], required: Set<string>, limits: { groups: string[][]; ga: boolean }, missing: string[]): Option | undefined {
-  if (!missing.length) return;
-  const roles = limits.groups.length > 1 ? combineRoles(limits.groups, current, products, limits.ga)
+const sharedGuarantees = new Set([
+  "strong-consistency", "atomic-conditional-write", "single-winner", "multi-statement-transaction",
+  "per-entity-serialization", "at-least-once-delivery", "dead-letter",
+]);
+
+// An explicit role list can omit a job present in the original or recorded requirement.
+// Add at most one evidenced option. Never use this to borrow a guarantee across components.
+function completeRoles(slugs: string[], products: Products, required: Set<string>, considered: Set<string>) {
+  const open = coverage(slugs, products, required).unmapped;
+  if (!open.length) return slugs;
+  if (open.some(id => sharedGuarantees.has(id))) return;
+  if (required.has("managed-retrieval") && required.has("vector-similarity-search")) return;
+  const matches = products.filter(p => !slugs.includes(p.slug) && open.every(id => supportsRole(products, p.slug, id)));
+  if (matches.length !== 1 || !considered.has(matches[0]!.slug)) return;
+  const result = [...slugs, matches[0]!.slug];
+  return coverage(result, products, required).unmapped.length ? undefined : result;
+}
+
+function chooseRoles(products: Products, current: string[], required: Set<string>, limits: { groups: string[][]; ga: boolean },
+  missing: string[], candidates: Option[]): Option | undefined {
+  const existing = !missing.length;
+  if (existing && limits.groups.length < 2) return;
+  const groups = existing ? limits.groups.map(group => group.filter(id => current.includes(id))) : limits.groups;
+  const roles = groups.length > 1 ? combineRoles(groups, current, products, limits.ga)
     : complementary(products, required, current);
-  if (!roles || roles.length < 2) return;
+  if (!roles?.length) return;
   const needed = dependencies(required);
   if (needed.some(r => !supportsRole(products, r.product, r.capability))) return;
-  const combined = [...new Set([...roles, ...needed.map(r => r.product)])];
-  if (coverage(combined, products, required).unmapped.length) return;
+  const selected = [...new Set([...roles, ...needed.map(r => r.product)])];
+  const considered = new Set([...current, ...candidates.filter(o => o.products.length === 1).flatMap(o => o.products)]);
+  const combined = completeRoles(selected, products, required, considered);
+  if (!combined || combined.length < 2) return;
+  if (existing) {
+    if (combined.some(id => !current.includes(id))) return;
+    return {
+      id: "existing-roles", products: combined,
+      when: "The existing products serve these roles in the target environment.",
+      benefit: "Keep the current stack if it already covers the work.",
+      tradeoff: "Verify the active integrations, limits, failure handling and costs.",
+      skip_when: "A required capability is missing or a different implementation removes a material constraint.",
+    };
+  }
   return {
     id: "complementary-roles", products: combined,
     when: "These roles correspond to independent requirements and their documented conditions hold.",
@@ -58,19 +102,20 @@ function chooseRoles(products: Products, current: string[], required: Set<string
 }
 
 export function compareDesigns(candidates: Option[], products: Products, current: string[], required: Set<string>,
-  limits: { groups: string[][]; ga: boolean; omit: Set<string>; partial?: boolean; unconfirmed?: string[] }) {
-  const baseline = { products: current, ...coverage(current, products, required) };
+  limits: { groups: string[][]; ga: boolean; omit: Set<string>; partial?: boolean; unconfirmed?: string[]; suppliedVectors?: boolean }) {
+  const currentClaims = limits.omit.has("kv") ? products.filter(p => p.slug !== "kv") : products;
+  const baseline = { products: current, ...coverage(current, currentClaims, required) };
   const eligible = products.filter(p => !limits.omit.has(p.slug));
-  const pair = chooseRoles(eligible, current, required, limits, baseline.unmapped);
+  const pair = chooseRoles(eligible, current, required, limits, baseline.unmapped, candidates);
   const options = [...candidates];
-  if (pair && !options.some(o => o.id === "existing-authority" || pair.products.every(slug => o.products.includes(slug)))) {
-    if (options[0]?.id === "single-service") options.unshift(pair);
-    else options.push(pair);
+  if (pair && !options.some(o => o.id === "existing-authority" || (pair.products.every(slug => o.products.includes(slug))
+    && (pair.id !== "existing-roles" || o.products.length === pair.products.length)))) {
+    options.push(pair);
   }
   const rows = options.map(option => {
     const selected = products.filter(row => option.products.includes(row.slug));
     const absent = option.products.filter(slug => !selected.some(row => row.slug === slug));
-    const example_fact_ids = designExamples.filter(e => e.products.every(id => option.products.includes(id))).map(e => e.id);
+    const example_fact_ids = examplesFor(option, required, limits.suppliedVectors);
     const slugs = (matches: (p: Product) => boolean) => selected.filter(matches).map(p => p.slug);
     const previews = slugs(preview);
     const diff = option.products.filter(id => !current.includes(id));

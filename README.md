@@ -16,10 +16,10 @@ This example also shows why release stage and plan are separate checks. Cloudfla
 
 ## Install
 
-Start with the [public GitHub release](https://github.com/ojungo69/flareplan/releases/tag/v0.5.1). You need Node.js 22.18 or later and pnpm 12.28.0. Public research works without a Cloudflare account, npm login or globally installed FlarePlan.
+Start with the [public GitHub release](https://github.com/ojungo69/flareplan/releases/tag/v0.6.0). You need Node.js 22.18 or later and pnpm 12.28.0. Public research works without a Cloudflare account, npm login or globally installed FlarePlan.
 
 ```sh
-git clone --depth 1 --branch v0.5.1 https://github.com/ojungo69/flareplan.git
+git clone --depth 1 --branch v0.6.0 https://github.com/ojungo69/flareplan.git
 cd flareplan
 pnpm install --frozen-lockfile
 PLUGIN_PACKAGE="$PWD/.local-plugins"
@@ -90,8 +90,27 @@ Related terms and translations can still reveal other candidates.
 These are leads to investigate. Check the official terms and integration before adding a service.
 The CLI equivalent is `--roles "object storage,image transformation"`.
 
-For the example above, compare R2 plus Images against keeping pre-generated variants. Check the expected number of distinct
-transformations and the separate Images subscription before choosing. For storage alone, FlarePlan can leave R2 on its own.
+For the example above, compare [transforming an original from R2](https://developers.cloudflare.com/images/optimization/binding/)
+with keeping pre-generated variants. If the goal changes to [processing the upload before storage](https://developers.cloudflare.com/images/tutorials/optimize-user-uploaded-image/),
+the order of operations changes. Check the expected number of transformations and the separate Images subscription.
+For storage alone, FlarePlan can leave R2 on its own.
+
+### Give less familiar options a fair comparison
+
+Ask the agent to compare the smallest change with an alternative discovered through recent announcements.
+For example, a fixed order process can use Workflows. If each tenant supplies different JavaScript at runtime
+and the job must resume after approval, check [Dynamic Workflows](https://developers.cloudflare.com/dynamic-workers/usage/dynamic-workflows/).
+The extra loader and code lifecycle only make sense if the workflow actually varies.
+
+Each design lists the jobs it can associate with documented capabilities in `mapped_role_indexes` and the
+rest in `unmapped_role_indexes`. Check the whole design. A queue can retry a job, but [Queues with Browser Run](https://developers.cloudflare.com/queues/tutorials/web-crawler-with-browser-run/)
+can also address a requirement to render a page. Review [role comparisons](docs/mcp-clients.md#compare-a-change-to-one-job)
+to see what to keep while investigating a new service. An announcement or a document match remains a lead.
+
+Keep a proposed implementation out of the required roles. For a lookup on KV, asking whether a move
+to SQL would help can prompt a comparison with D1. The advisor keeps the current lookup in view and
+can list SQL in `comparison_only_capabilities`. If the project also needs relational queries, state that
+as its own requirement.
 
 In a pinned project, add `"project": true` or use a recorded `requirement` ID. From the CLI, add `--project` and
 `--repo /absolute/path/to/project`. No initialization is needed for a static scan. Optional local inputs persist your
@@ -118,7 +137,7 @@ For example, `packfiles` found a December 10 Git storage article from its body e
 
 A dated Blog or Changelog entry can establish when Cloudflare announced a product. The actual service limits and project fit need their own evidence.
 
-The December 12, 2026 audit found **217 listing IDs** across 149 documentation roots and 68 commercial listings. Of these, 213 yielded direct quotations and four yielded related material only. The packaged English and Japanese search terms cover all 217 IDs. The reviewed capability catalog covers **31 products and 44 capabilities**. Separate plan checks cover **29 products**. Including a documented integration example, the audit confirmed 150 citations across 95 source pages. You can register a quotation and approve a `project-*` capability for another product. [Coverage report](https://github.com/ojungo69/flareplan/blob/main/docs/eval/product-coverage.md) · [Live source checks](https://github.com/ojungo69/flareplan/actions/workflows/product-index.yml)
+On 12 December 2026 (UTC), the audit found **217 listing IDs** across 149 documentation roots and 68 commercial listings. Of these, 213 yielded direct quotations and four yielded related material only. The packaged English and Japanese search terms cover all 217 IDs. The reviewed capability catalog covers **31 products and 45 capabilities**. Separate plan checks cover **29 products**. The audit confirmed 161 citations across 105 source pages, including 11 integration examples. You can register a quotation and approve a `project-*` capability for another product. [Coverage report](https://github.com/ojungo69/flareplan/blob/main/docs/eval/product-coverage.md) · [Live source checks](https://github.com/ojungo69/flareplan/actions/workflows/product-index.yml)
 
 ## When to use FlarePlan alongside Cloudflare's tools
 
@@ -256,7 +275,7 @@ shortened to one of its six results and one of its four Actions:
 
 ```json
 {
-  "flareplan": "0.5.1",
+  "flareplan": "0.6.0",
   "schema_version": 1,
   "command": "check",
   "ok": true,
@@ -391,12 +410,13 @@ shortened to one of its six results and one of its four Actions:
 | What | Result | Details |
 |---|---|---|
 | The 12 dev cases of the spec | 12 of 12 pass | `evals/dev`, `pnpm eval:dev` |
-| Mutation of the honesty rules | 23 of 23 mutants caught | `docs/eval/mutation.md` |
+| Mutation of the honesty rules | 27 of 27 mutants caught | `docs/eval/mutation.md` |
 | False positives on 12 official Cloudflare templates | fail 0 of 50, critical 0 of 50 | `docs/eval/clean-corpus.md` |
 | A real temporary D1 database (level 2) | 1 winner among 20 concurrent claims; the control let all 20 win; a strong tested pass | `docs/eval/d1-level2.md` |
 | A real project and account, read-only | 2 of 3 expected findings; the account comparison correctly left unknown | `docs/eval/dogfood-sync-hub.md` |
 | Official skill, Docs MCP and public CLI search with and without an early FlarePlan report | Both selected the expected primary service in 12/12 cases. The difference in completeness was one retention limit. | [Paired results](docs/eval/service-selection.md) |
-| Additional 16 requests, with the same release selector offline | All required products appeared in a single design 4/16 times with the request alone and 11/16 with role phrases. | [Discovery results](docs/eval/service-selection.md#can-the-tool-surface-the-right-combination) |
+| Additional 16 requests, v0.5 series offline | All required products appeared in a single design 4/16 times with the request alone and 11/16 with role phrases. | [Discovery results](docs/eval/service-selection.md#can-the-tool-surface-the-right-combination) |
+| 32 public regression cases in v0.6.0 | The first design contained the target products in 24/32 cases with the request alone and 29/32 with short role phrases. Adding unrelated examples about familiar services preserved the same 29 hits. We report added products separately. | [Familiarity check](docs/eval/service-selection.md#does-familiar-background-change-the-result) |
 | Adding the then-current FlarePlan to official skills, Docs MCP, a checklist and other aids in single-session reviews | All six tasks tied. The study excluded multi-session rechecks. | [Results](https://github.com/ojungo69/flareplan/blob/main/docs/eval/bc-comparison.md) and [protocol](https://github.com/ojungo69/flareplan/blob/main/docs/eval/bc-protocol.md) |
 
 ## Limits
@@ -416,6 +436,7 @@ shortened to one of its six results and one of its four Actions:
 
 ```sh
 pnpm typecheck && pnpm test && pnpm eval:dev
+pnpm eval:familiarity      # repeat the same requests with familiar background services
 pnpm mutation              # the mutation kill list
 ./scripts/clean-corpus.sh  # false positives on the official templates
 pnpm build                 # dist/

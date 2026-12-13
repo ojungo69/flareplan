@@ -6,11 +6,11 @@ the official workers-sdk repository. Search phrases and project code stay local.
 
 ## Choose the runtime
 
-From a [GitHub release](https://github.com/ojungo69/flareplan/releases/tag/v0.5.1), use Node.js 22.18 or later
+From a [GitHub release](https://github.com/ojungo69/flareplan/releases/tag/v0.6.0), use Node.js 22.18 or later
 and pnpm 12.28.0. These commands create an installation folder on this machine. They leave agent settings alone.
 
 ```sh
-git clone --depth 1 --branch v0.5.1 https://github.com/ojungo69/flareplan.git
+git clone --depth 1 --branch v0.6.0 https://github.com/ojungo69/flareplan.git
 cd flareplan
 pnpm install --frozen-lockfile
 PLUGIN_PACKAGE="$PWD/.local-plugins"
@@ -232,12 +232,66 @@ ga_only: true
 | --- | --- |
 | `profile`, `baseline` | Which services did the caller identify or the scan find, and which roles remain unverified? |
 | `role_searches` | Which candidates match each role, starting at index zero? Check `supported_by`, `required_products`, and the actual excerpts for `researched`. |
+| `mapped_role_indexes`, `unmapped_role_indexes` | Which requested jobs have a candidate with evidence and its required intermediaries in this particular design? The baseline and options include these fields when you supply roles. |
+| `role_comparisons` | What could you change one job at a time? Look up the reference design, the products it needs for other jobs and the evidence behind each alternative. |
 | `example_fact_ids` | Which official example shows the connection between services in this option? Resolve each ID in `facts`. Check its scope and the SDK version before applying it. |
 | `options` | What role would each service play? What changes, what extra cost or work is possible, and when should the option be skipped? |
 | `plan_changes`, `purchases`, `access_unresolved` | Which constraints are documented and which still need account-specific evidence? |
 | `products`, `facts`, `research` | Which claim, documented gap, maturity or plan condition can be checked at which URL? Look up references in `untrusted` by `source`. |
 | `emerging` | Which new listings or recent announcements merit independent investigation? Is the match on a workload or just a product name? |
+| `comparison_only_capabilities` | When present, which proposed implementations have supporting material to investigate without making them a requirement? |
 | `actions` | What would confirm a condition or allow a candidate to be deferred? |
+
+### Compare a change to one job
+
+Suppose the project already has Sandbox and Artifacts. For the jobs `isolated code execution` and
+`Git repositories`, compare the current stack with Dynamic Workers for job 0 while keeping Artifacts
+for job 1. Check whether the job can run within the Workers runtime. If the original goal requires a
+shell, the script-only alternative cannot satisfy it. Confirm any required Git interface separately.
+
+- `reference` is `baseline`, an option ID, or `null` if no design maps a role. Look at the reference's
+  own gaps, plan changes and release restrictions. `reference_products` identifies candidates for the
+  selected job in that design. `keep_products` preserves components mapped to `other_role_indexes`,
+  capabilities in the original goal or stored requirement, and their dependencies. A component needed
+  for both jobs can appear in both lists.
+- `supported_alternatives` have individual feature citations. Look up their scope, freshness, plan,
+  stage and prerequisites. Check the proposed combination independently. A recorded role match can be
+  partial, and a packaged citation cannot confirm a deployment.
+- `listing_candidates` contains relevant additions since the snapshot. A null value leaves the listing
+  comparison unresolved. `documentation_matches` contains at most one direct excerpt from the product's
+  own checked pages per candidate. Resolve its `quote_ref` and `url_ref` in `untrusted`.
+  `announcement_refs` points to matching terms in `emerging.leads` by `ref`. These three fields supply
+  research leads. A primary source and an integration check are still needed.
+
+When the request or roles identify multiple jobs, the tool brings jointly mapped designs forward unless a known
+plan change, extra purchase or release-stage conflict blocks that promotion. The order gives a reading
+sequence. Plan limits, unverified stages, missing roles and project fit remain separate.
+
+Check each role against the original request. Name separate form handlers and state which provider already
+performs an operation. For example, if the existing provider translates tickets and the new job is routing,
+ask for model routing. Include a separate translation role only if the project needs a new translator.
+An explicitly declined model operation can remain in `unmapped_role_indexes` even when the other jobs have
+a joint option. Natural-language matching is approximate. Clarify ambiguous wording before proposing a change.
+
+The original goal can name an extra job absent from the supplied roles. If one checked product can
+cover the remaining functions, the tool considers completing the design with it when it is already in
+use or has its own single-product option. This step does not transfer a guarantee from one store or
+delivery system to another. A cited example may cover only two services in a larger design.
+
+For an existing KV lookup, a question about switching to SQL can leave the baseline intact. Look up
+`sql-relational` in the D1 claims for the comparison. Likewise, an object expiration policy can leave
+a scheduled scan as a comparison. The optional field lists capability IDs, and their claims can still
+be unverified. A recorded requirement or a separate explicit job takes precedence.
+
+For a key-value lookup with a required guarantee that the KV catalog lists as a gap, such as strong
+consistency, a second store cannot by itself establish the guarantee for that lookup. The advisor
+leaves the lookup unmapped. Check the authority for the data and its readers. Compare an independent
+cache separately if stale reads are acceptable there.
+
+When Pages and an existing handler appear to receive the same form, `form_handler_conflict` identifies
+the affected inputs with `in_query` and zero-based `role_indexes`. A role that covers several forms
+stays unmapped if even one assignment overlaps. Keep the existing recipient and confirm each form's
+destination before applying the Pages example. Only the independently assigned forms are candidates.
 
 The advice tool considers the most recent 50 Wrangler release entries, the Blog and Developer Changelog
 windows, and shows up to two matches per source. It searches the original goal and each job separately.
@@ -325,11 +379,11 @@ all live lookups.
 
 ## Verified client versions
 
-The macOS 0.5.0 candidate check used Codex CLI 0.177.3, Claude Code 2.1.346, Grok Build 1.0.112 and
+The macOS 0.6.0 candidate check used Codex CLI 0.177.3, Claude Code 2.1.346, Grok Build 1.0.112 and
 Antigravity CLI 1.5.30 in fresh profiles. All four clients loaded the skill, found `r2` through the plugin
 and compared KV and D1. Each received four current quotations. In read-only advice mode they read a
 synthetic project with a scheduled Worker, Workers Free and a Pro zone, proposed Sandbox with Artifacts
-and flagged the Workers plan change. A byte-for-byte comparison of the project files and a directory
+and flagged the Workers plan change. Both requested jobs were mapped to the joint design. A byte-for-byte comparison of the project files and a directory
 inventory showed no changes. The check used the Codex app-server tool API
 and local model fixtures for the other clients. It exercised live public pages without a Cloudflare account.
 

@@ -16,10 +16,10 @@
 
 ## インストール
 
-[GitHub の公開リリース](https://github.com/ojungo69/flareplan/releases/tag/v0.5.1)から導入できます。必要なのは Node.js 22.18 以降と pnpm 12.28.0 です。公開情報の調査には Cloudflare のアカウント、npm へのログイン、FlarePlan のグローバルインストールは不要です。
+[GitHub の公開リリース](https://github.com/ojungo69/flareplan/releases/tag/v0.6.0)から導入できます。必要なのは Node.js 22.18 以降と pnpm 12.28.0 です。公開情報の調査には Cloudflare のアカウント、npm へのログイン、FlarePlan のグローバルインストールは不要です。
 
 ```sh
-git clone --depth 1 --branch v0.5.1 https://github.com/ojungo69/flareplan.git
+git clone --depth 1 --branch v0.6.0 https://github.com/ojungo69/flareplan.git
 cd flareplan
 pnpm install --frozen-lockfile
 PLUGIN_PACKAGE="$PWD/.local-plugins"
@@ -79,7 +79,16 @@ flareplan products search --query "control plane" --archive --json
 
 複数の要望がある場合は、原文に加えて、必須の役割を最大4件まで `roles` に渡します。製品名を入れず、短い技術用語で表すのがコツです。各役割について、新規掲載を含む全製品と公式の発表を別々に探します。製品一覧への掲載前でも、ブログなどに一致する内容があれば調査候補に残ります。`emerging.leads` の `role_indexes` は、見出しや抜粋と一致した役割の番号（0始まり）です。うち、指定した技術用語が直接見つかった役割は `direct_role_indexes` にも表示します。関連語や翻訳から見つけた候補も残ります。採用前に提供条件と連携方法を確認してください。CLI は `--roles "object storage,image transformation"` のように指定します。
 
-この例では、R2 と Images の組み合わせと、決まったサイズを事前に生成する案を比べます。変換パターン数と Images 固有の契約条件を確認します。保存だけが目的なら R2 をそのまま使う案が残ります。
+この例では、[R2 の原本を配信時に変換する案](https://developers.cloudflare.com/images/optimization/binding/)と、決まったサイズを事前に生成する案を比べます。[保存前に変換したい場合](https://developers.cloudflare.com/images/tutorials/optimize-user-uploaded-image/)は処理の順序が変わります。変換パターン数と Images 固有の契約条件を確認します。保存だけが目的なら R2 をそのまま使う案が残ります。
+
+### 定番の構成に偏らずに比較する
+
+エージェントには「今の構成を最小限変える案と、最近の発表から見つけた案を比較して」と依頼できます。
+「今の KV の読み取りを SQL に移す利点はある？」という相談なら、KV を残す案と D1 の根拠を比べます。比較だけに使った機能は `comparison_only_capabilities` に表示します。実際に SQL が必要な場合は、その処理を別の要件として伝えてください。
+
+たとえば、決まった注文処理を承認後に再開するなら Workflows が候補です。利用企業ごとに異なる JavaScript を実行時に読み込む必要もあれば、[Dynamic Workers と Workflows の連携](https://developers.cloudflare.com/dynamic-workers/usage/dynamic-workflows/)を調べます。処理が固定なら、コードを動的に読み込んで管理する負担を増やす理由はありません。
+
+各案で機能の根拠に結び付く役割は `mapped_role_indexes`、残りは `unmapped_role_indexes` で確認できます。たとえば再試行を Queues で扱えても、画面の描画まで必要なら [Browser Run との連携例](https://developers.cloudflare.com/queues/tutorials/web-crawler-with-browser-run/)を確認します。`role_comparisons` には、別の候補を調べるときに何を残すか、どの掲載情報や発表を確認するかが並びます。[比較結果の読み方](docs/mcp-clients.md#compare-a-change-to-one-job)
 
 対象を固定した MCP では `"project": true` を加えるか、記録済みの要件 ID を `requirement` に渡します。CLI は `--project --repo /absolute/path/to/project` を指定します。静的な調査は初期化前でも可能です。[プラン・利用中の製品・使用量を保存する方法](docs/mcp-clients.md#read-only-project-advice)もあります。指定のないプランは不明のまま扱います。
 
@@ -104,7 +113,7 @@ flareplan products search --query "control plane" --archive --json
 
 公式ブログや Changelog の日付付き記事は、Cloudflare がいつ何を発表したかの一次資料になります。製品の制限やプロジェクトで使えるかどうかは、その条件に合う根拠で確かめます。
 
-2026年12月12日の点検では、文書149項目と販売68項目を合わせた**217の掲載ID**のうち、213件から直接引用でき、4件は関連資料のみでした。全217件に日英の検索語を用意しています。機能と根拠を結び付けた同梱カタログは**31製品・44機能**です。契約条件は別途**29製品**を整理し、公式の連携例も含めて95ページの引用150件を照合しました。それ以外も、プロジェクトで引用を登録し、人が確認した `project-*` の機能に結び付けられます。[調査結果](docs/eval/product-coverage.md)・[公式情報の取得状況](https://github.com/ojungo69/flareplan/actions/workflows/product-index.yml)
+2026年12月12日（UTC）の点検では、文書149項目と販売68項目を合わせた**217の掲載ID**のうち、213件から直接引用でき、4件は関連資料のみでした。全217件に日英の検索語を用意しています。機能と根拠を結び付けた同梱カタログは**31製品・45機能**です。契約条件は別途**29製品**を整理し、公式の連携例11件を含めて105ページの引用161件を照合しました。それ以外も、プロジェクトで引用を登録し、人が確認した `project-*` の機能に結び付けられます。[調査結果](docs/eval/product-coverage.md)・[公式情報の取得状況](https://github.com/ojungo69/flareplan/actions/workflows/product-index.yml)
 
 ## 公式ツールとどう使い分けるか
 
@@ -201,7 +210,7 @@ flareplan report --format html > report.html             # JavaScript の無い 
 
 ```json
 {
-  "flareplan": "0.5.1",
+  "flareplan": "0.6.0",
   "schema_version": 1,
   "command": "check",
   "ok": true,
@@ -316,12 +325,13 @@ flareplan report --format html > report.html             # JavaScript の無い 
 | 対象 | 結果 | 詳細 |
 |---|---|---|
 | 設計書の 12 の開発用ケース | 12 件すべて合格 | `evals/dev`、`pnpm eval:dev` |
-| 正直さの規則のミューテーション | 23 件すべてを検出 | `docs/eval/mutation.md` |
+| 正直さの規則のミューテーション | 27 件すべてを検出 | `docs/eval/mutation.md` |
 | 公式の Cloudflare テンプレート 12 個での誤検知 | fail は 50 件中 0 件、critical も 50 件中 0 件 | `docs/eval/clean-corpus.md` |
 | 実在の一時的な D1（レベル 2） | 同時の確保 20 件で勝者は 1 件。対照では 20 件すべてが勝者になった。tested の強い合格 | `docs/eval/d1-level2.md` |
 | 実在のプロジェクトとアカウント（読み取りだけ） | 予想した 3 つの指摘のうち 2 つ。アカウントの照合は正しく unknown のまま | `docs/eval/dogfood-sync-hub.md` |
 | 公式スキル・Docs MCP・公開 CLI 検索と、開発中の FlarePlan を追加した場合の比較 | 主製品の選択は両方とも12件中12件一致。説明の差は保持上限の記載1件で、公式ツールに対する優位性は未確認 | [比較結果](docs/eval/service-selection.md) |
-| 別の16件で要望をどう渡すかを比較 | 必須製品が一案にそろったのは、原文のみで4件、短い役割を添えると11件 | [候補選定の結果](docs/eval/service-selection.md#can-the-tool-surface-the-right-combination) |
+| v0.5 系で別の16件を使って比較 | 必須製品が一案にそろったのは、原文のみで4件、短い役割を添えると11件 | [候補選定の結果](docs/eval/service-selection.md#can-the-tool-surface-the-right-combination) |
+| v0.6.0 の公開32問を使った回帰試験 | 先頭案に想定製品がそろったのは原文だけで24件、短い役割を添えると29件。別件で定番製品の事例が多いと追記しても同じ29件を維持。想定外の製品の追加も別に集計 | [定番製品の影響を検査](docs/eval/service-selection.md#does-familiar-background-change-the-result) |
 | 公式スキル、Docs MCP、チェックリストなどに当時の FlarePlan を追加した単発レビューの比較 | 6件とも同点。複数回の作業にまたがる再検証は評価の対象外 | [結果](https://github.com/ojungo69/flareplan/blob/main/docs/eval/bc-comparison.md)・[手順](https://github.com/ojungo69/flareplan/blob/main/docs/eval/bc-protocol.md) |
 
 ## 限界
@@ -337,6 +347,7 @@ flareplan report --format html > report.html             # JavaScript の無い 
 
 ```sh
 pnpm typecheck && pnpm test && pnpm eval:dev
+pnpm eval:familiarity      # 定番製品の背景説明を加えて同じ要望で比較
 pnpm mutation              # ミューテーション試験
 ./scripts/clean-corpus.sh  # 公式テンプレートでの誤検知
 pnpm build                 # dist/

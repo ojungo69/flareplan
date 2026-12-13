@@ -26,6 +26,7 @@
   { "id": "image-transformation", "label_en": "Image resizing, cropping and compression", "label_ja": "画像のリサイズ、切り抜きと圧縮" },
   { "id": "video-streaming", "label_en": "Live and on-demand video delivery", "label_ja": "動画のライブ配信とオンデマンド配信" },
   { "id": "form-bot-check", "label_en": "Bot checks on web forms", "label_ja": "フォームへの自動送信対策" },
+  { "id": "static-site-form-handler", "label_en": "Handle submissions alongside an existing static site", "label_ja": "既存の静的サイトでフォームの送信を処理" },
   { "id": "transactional-email", "label_en": "Outbound transactional email", "label_ja": "トランザクションメールの送信" },
   { "id": "inbound-email", "label_en": "Incoming email handling", "label_ja": "受信メールの処理" },
   { "id": "durable-event-replay", "label_en": "Replay events from a retained log", "label_ja": "保持期間内のイベントを再生" },

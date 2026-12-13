@@ -15,6 +15,21 @@ const requiredProducts = [
 export const dependencies = (required: Set<string>) => requiredProducts.filter(r => required.has(r.feature));
 export const matchingAdditions = (found: string[], complete: boolean) => found.length || complete ? found : null;
 
+/** Keep the individual listings for research. Spend the two comparison slots on distinct new names. */
+export const listingKey = (id: string) => id.replace(/^product:/, "");
+export function distinctAdditions(listings: string[] | null, known: string[]) {
+  const seen = new Set(known.map(listingKey));
+  const alternatives: string[] = [];
+  for (const id of listings ?? []) {
+    const key = listingKey(id);
+    if (seen.has(key)) continue;
+    seen.add(key);
+    alternatives.push(id);
+    if (alternatives.length === 2) break;
+  }
+  return alternatives;
+}
+
 function primaryCapabilities(required: Set<string>) {
   const other = new Set(dependencies(required).map(d => d.capability));
   return [...required].filter(cap => !other.has(cap));
@@ -43,7 +58,7 @@ export function roleSearches(roles: ReturnType<typeof goalQuery>[], directory: P
     const mapped = ranked.find(p => p.matched);
     if (mapped && !top.includes(mapped)) top[2] = mapped;
     const candidates = top.map(p => p.id);
-    const fresh = ranked.filter(p => added.has(p.id)).slice(0, 2).map(p => p.id);
+    const fresh = ranked.filter(p => added.has(p.id)).map(p => p.id);
     const existing = ranked.filter(p => current.includes(p.id)).slice(0, 2).map(p => p.id);
     return { index, terms, candidates, current: existing, new_listings: matchingAdditions(fresh, complete) };
   });
@@ -73,9 +88,10 @@ export function roleEvidence(roles: RoleSearches, products: Products, researched
     const requires = dependencies(terms.capabilities);
     const available = requires.every(r => !omit.has(r.product) && supportsRole(products, r.product, r.capability));
     const primary = primaryCapabilities(terms.capabilities);
-    const supported_by = row.candidates.filter(id => available && primary.length &&
+    const supported_by = row.candidates.filter(id => !terms.formConflict && available && primary.length &&
       primary.every(cap => supportsRole(products, id, cap)));
-    return { ...row, inferred_capabilities, supported_by, required_products: [...new Set(requires.map(r => r.product))],
+    return { ...row, new_listings: row.new_listings?.slice(0, 2) ?? null,
+      inferred_capabilities, supported_by, required_products: [...new Set(requires.map(r => r.product))],
       researched: row.candidates.find(id => researched.includes(id)) ?? null };
   });
 }

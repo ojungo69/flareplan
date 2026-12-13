@@ -6,6 +6,36 @@ All notable changes to FlarePlan are recorded here. The format follows
 
 ## [Unreleased]
 
+## [0.6.0] - 2026-12-13
+
+### Added
+
+- Compare one required job at a time in `role_comparisons`. Check the reference design and components
+  still needed elsewhere, alternatives with individual capability evidence, and separate leads from
+  recent announcements, new listings and the actual excerpts from product documentation.
+- Check which requested roles a design maps and which still need evidence. A role that depends on another
+  service needs that intermediary in the same design. Compare the existing combination when it already
+  covers the work.
+- Recheck 11 official integration examples, including Dynamic Workflows, Queues with Browser Run,
+  Basin ingestion and queries, and processing an image before storage or at delivery.
+  The catalog now includes form handling on an existing Pages site.
+- Run `pnpm eval:familiarity` to compare results with and without background about familiar services.
+  It also flags new additions outside the target set for separate inspection.
+  The [study](docs/eval/service-selection.md) explains the limits of the regression cases.
+
+### Changed
+
+- Bring jointly mapped designs forward when they have no known plan change, additional purchase
+  or requested release-stage conflict. Preserve partial options and open questions. Check actual
+  project fit separately.
+- Keep evidence about a proposed database migration or scheduled scan in view when the request
+  asks whether it is needed. The optional `comparison_only_capabilities` list distinguishes those
+  comparisons from required work.
+- Show `form_handler_conflict` and ask which handler receives each form when assignments overlap.
+  Consider one evidenced remaining job from the original request when the supplied roles omit it.
+- Distinguish model routing, embedding inference and indexing. Keep origin recovery separate from
+  unrelated database mentions. Preserve explicit exclusions and the direction of image processing.
+
 ## [0.5.1] - 2026-12-13
 
 ### Fixed
@@ -436,7 +466,8 @@ The first release.
   `unknown` for account listings older than 7 days in every rule
   (`docs/superpowers/specs/2026-12-10-decisions.md`).
 
-[Unreleased]: https://github.com/ojungo69/flareplan/compare/v0.5.1...HEAD
+[Unreleased]: https://github.com/ojungo69/flareplan/compare/v0.6.0...HEAD
+[0.6.0]: https://github.com/ojungo69/flareplan/compare/v0.5.1...v0.6.0
 [0.5.1]: https://github.com/ojungo69/flareplan/compare/v0.5.0...v0.5.1
 [0.5.0]: https://github.com/ojungo69/flareplan/compare/v0.4.0...v0.5.0
 [0.4.0]: https://github.com/ojungo69/flareplan/compare/v0.3.0...v0.4.0

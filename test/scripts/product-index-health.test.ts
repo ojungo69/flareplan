@@ -57,7 +57,8 @@ it("rechecks every catalog reference once and exposes no page text in the audit"
   const cited = new Set(catalog.products.flatMap(p => [...p.capabilities, ...p.gaps ?? [], p.status].flatMap(c => c.fact_ids)));
   const { allPlanFactIds } = await import("../../src/discover/plan-access.ts");
   for (const id of allPlanFactIds()) cited.add(id);
-  cited.add("SF-sandbox-artifacts-example");
+  const { designExamples } = await import("../../src/discover/choices.ts");
+  for (const { id } of designExamples) cited.add(id);
   const target = loadSeedFacts().find(f => f.id === "SF-d1-batch-atomic")!;
   const pages = new Set<string>();
   const result = await auditCatalog(async url => {
@@ -72,6 +73,8 @@ it("rechecks every catalog reference once and exposes no page text in the audit"
   expect(result).toMatchObject({ healthy: false, checked: cited.size, confirmed: 1 });
   expect(result.unconfirmed).toHaveLength(cited.size - 1);
   expect(result.unconfirmed).toContainEqual(expect.objectContaining({ id: "SF-sandbox-artifacts-example", freshness: "unavailable" }));
+  expect(result.unconfirmed).toContainEqual(expect.objectContaining({ id: "SF-dynamic-workflows-example", freshness: "unavailable" }));
+  expect(result.unconfirmed).toContainEqual(expect.objectContaining({ id: "SF-pages-form-handler", freshness: "unavailable" }));
   expect(result.unconfirmed).toContainEqual(expect.objectContaining({ id: "SF-status-artifacts", freshness: "unavailable" }));
   expect(result.unconfirmed).toContainEqual(expect.objectContaining({ id: "SF-plan-sandbox", freshness: "unavailable" }));
   expect(JSON.stringify(result)).not.toContain("Heading");

@@ -2,6 +2,7 @@ import type { RequirementInput } from "../core/schema/inputs.ts";
 import { loadCatalog } from "./catalog.ts";
 import { requestedText } from "./lexicon.ts";
 import { executionSignals, type goalQuery } from "./goal.ts";
+import type { Direction } from "./image-flow.ts";
 
 interface Design {
   id: string;
@@ -14,6 +15,8 @@ interface Design {
 interface Need {
   text: string;
   shell: boolean;
+  imageFlow: ReturnType<typeof goalQuery>["imageFlow"];
+  suppliedVectors: boolean;
   omit: Set<string>;
   external: boolean;
   overlaps: boolean;
@@ -23,7 +26,25 @@ interface Need {
 }
 
 // An example can explain a connection without making either component depend on it for unrelated work.
-export const designExamples = [{ products: ["sandbox", "artifacts"], id: "SF-sandbox-artifacts-example" }];
+export const designExamples = [
+  { products: ["sandbox", "artifacts"], id: "SF-sandbox-artifacts-example" },
+  { products: ["dynamic-workers", "workflows"], id: "SF-dynamic-workflows-example" },
+  { products: ["queues", "browser-run"], id: "SF-queues-browser-run-example" },
+  { products: ["basin-pipelines", "basin-catalog", "r2"], id: "SF-basin-ingest-example" },
+  { products: ["basin-catalog", "basin-sql", "r2"], id: "SF-basin-query-example" },
+  { products: ["vectorize", "workers-ai"], id: "SF-vectorize-workers-ai-example", generatesEmbeddings: true },
+  { products: ["ai-gateway", "workers-ai"], id: "SF-gateway-workers-ai-example" },
+  { products: ["r2", "queues"], id: "SF-r2-queues-example", capability: "object-event-notifications" },
+  { products: ["r2", "images"], id: "SF-r2-images-delivery-example", design: "image-variants" },
+  { products: ["r2", "images"], id: "SF-r2-images-upload-example", design: "image-ingest" },
+  { products: ["pages", "turnstile"], id: "SF-pages-turnstile-example", capability: "static-site-form-handler" },
+];
+
+export function examplesFor(option: Design, required: Set<string>, suppliedVectors = false) {
+  return designExamples.filter(e => !(suppliedVectors && e.generatesEmbeddings) &&
+    (!e.design || e.design === option.id) && (!e.capability || required.has(e.capability)) &&
+    e.products.every(id => option.products.includes(id))).map(e => e.id);
+}
 
 // Drafts describe architectural roles. The caller checks individual product facts and access separately.
 function design(id: string, products: string[], when: string, benefit: string, tradeoff: string, skip_when: string): Design {
@@ -35,6 +56,13 @@ function execution({ text, has, omit, shell: required }: Need): Design[] {
   const { script, isolated } = executionSignals(text, has);
   const git = has("git-compatible-repositories") || /\bgit\b|リポジトリ/.test(text);
   const out = [];
+  if (!shell && has("runtime-worker-loading") && has("durable-multistep-execution")) {
+    out.push(design("dynamic-workflow", ["dynamic-workers", "workflows"],
+      "Different jobs load Workers-compatible logic at runtime and must resume after a wait or failure.",
+      "Run a Workflow inside the loaded Worker and persist progress across steps.",
+      "Check the loader library, bindings, step limits, replay behavior and versioning of in-flight code.",
+      "A fixed workflow handles all jobs, no durable steps are needed or the job requires a shell."));
+  }
   if (git && !shell && /git remote|git server|git hosting|gitホスティング/.test(text)) out.push(design("git-remote", ["artifacts"],
     "Each user or job needs a Git-compatible repository managed from the application.",
     "Keep versioned files in Artifacts and test the required Git client operations.",
@@ -111,7 +139,8 @@ function storage({ has, current, text }: Need): Design[] {
     "Configure a lifecycle policy on the existing bucket and constrain it to the intended prefix.",
     "Check retention obligations and test scope before any destructive change.",
     "Deletion must be immediate or the policy would also affect retained originals."));
-  const cache = current.includes("kv") && /reads? .{0,28}key|read.heavy|occasional|stale|eventual|読み取り|古い|反映/.test(text);
+  const cache = current.includes("kv") && !has("sql-relational") && (has("key-value") ||
+    /reads? .{0,28}key|read.heavy|occasional|stale|eventual|読み取り|古い|反映/.test(text));
   if (cache && !has("single-winner") && !has("strong-consistency")) out.push(design("reuse-kv", ["kv"],
     "The values are read often and readers can tolerate older values.",
     "Keep the existing distributed key-value store if the freshness requirement permits.",
@@ -161,9 +190,9 @@ function processing({ text, has, semantics }: Need): Design[] {
   return out;
 }
 
-function retrieval({ has, text }: Need): Design[] {
+function retrieval({ has, text, suppliedVectors }: Need): Design[] {
   const managed = has("managed-retrieval") || /\brag\b|semantic search|意味検索|セマンティック検索|社内文書/.test(text);
-  const custom = has("vector-similarity-search") || /custom embedding|own embedding|独自の埋め込み|ベクトル/.test(text);
+  const custom = has("vector-similarity-search") || (!has("ai-inference") && /custom embedding|own embedding|独自の埋め込み|ベクトル/.test(text));
   const out = [];
   if (has("search-for-agents")) out.push(design("discoverable-search", ["ai-search"],
     "External agents need a discoverable entry point for a public website.",
@@ -173,7 +202,7 @@ function retrieval({ has, text }: Need): Design[] {
   if (managed && !has("search-for-agents")) out.push(design("managed-index", ["ai-search"],
     "A supported source can be indexed with managed retrieval.", "Compare managed ingestion and retrieval with a custom vector pipeline.",
     "Check permissions, refresh lag, crawl volume and ingestion charges.", "A required index or embedding strategy is unsupported."));
-  if ((managed || custom) && !/existing embeddings|precomputed|計算済み|既存の埋め込み/.test(text)) out.push(design("custom-index", ["vectorize", "workers-ai"],
+  if ((managed || custom) && !suppliedVectors) out.push(design("custom-index", ["vectorize", "workers-ai"],
     "Embedding, filtering or chunking needs explicit control.", "Use Workers AI to embed and Vectorize for similarity queries.",
     "Own synchronization, deletion, access checks, model changes and reindexing.", "Managed retrieval fits or vectors are already supplied."));
   if (has("agent-memory")) out.push(design("session-memory", ["agent-memory"],
@@ -187,13 +216,30 @@ function retrieval({ has, text }: Need): Design[] {
   return out;
 }
 
-function delivery({ has, text, current }: Need): Design[] {
+function imageDesign(flow?: Direction): Design {
+  if (!flow) return design("image-processing", ["r2", "images"],
+    "The workload needs both object storage and image processing.",
+    "Store files in R2 and apply the required image operations at a permitted point in the application.",
+    "Confirm the timing and whether originals must be retained before choosing the integration.",
+    "An existing processing step already produces the required variants.");
+  if (flow === "upload") return design("image-ingest", ["r2", "images"],
+    "The upload handler should transform an incoming image before storing the result in R2.",
+    "Process the input with the Images binding and write the result once.",
+    "Check input sizes, failures, storage keys and whether to preserve an original for future edits.",
+    "Delivery requires variable transformations from the original or existing processing already prepares the image.");
+  return design("image-variants", ["r2", "images"],
+    "Originals stay in R2 and sizes or formats vary by request.", "Transform on delivery with Images and keep one stored original.",
+    "Restrict transformation parameters and check transformation and storage quotas.", "A fixed pre-generated set is cheaper or no variants are needed.");
+}
+
+function delivery({ has, text, current, imageFlow }: Need): Design[] {
   const image = has("image-transformation") || /resize|thumbnail|リサイズ|サムネイル/.test(text);
   const storage = has("object-storage") || /store original (?:images|files)|image storage|画像を.{0,8}保存したい/.test(text);
   const out = [];
-  if (image && (storage || current.includes("r2"))) out.push(design("image-variants", ["r2", "images"],
-    "Originals stay in R2 and sizes or formats vary by request.", "Transform on delivery with Images and keep one stored original.",
-    "Restrict transformation parameters and check transformation and storage quotas.", "A fixed pre-generated set is cheaper or no variants are needed."));
+  if (image && (storage || current.includes("r2"))) {
+    if (imageFlow.undecided || imageFlow.directions.length !== 1) out.push(imageDesign());
+    for (const step of imageFlow.directions) out.push(imageDesign(step));
+  }
   if (storage && !image && !has("object-lifecycle") && !has("video-streaming") && !has("object-event-notifications") && !has("signed-object-upload")) out.push(design("store-originals", ["r2"],
     "The workload stores and retrieves objects.", "Keep original files without a separate processing service.",
     "Check operation volume, consistency scope, retention and access policy.", "The hard requirement is transcoding or adaptive playback."));
@@ -201,6 +247,11 @@ function delivery({ has, text, current }: Need): Design[] {
     "Delivery requires managed video processing and playback.", "Evaluate Stream for ingest and delivery together.",
     "Check live and stored minutes, access control and encoding constraints.", "Only archival storage is required."));
   const bot = has("form-bot-check") || /form spam|フォームスパム/.test(text);
+  if (bot && has("static-site-form-handler")) out.push(design("pages-form-check", ["pages", "turnstile"],
+    "An existing Pages project should handle form submissions in the same deployment.",
+    "Use the Turnstile Pages plugin to verify submissions at a Pages Functions route.",
+    "Check the route, token handling, runtime compatibility and failure behavior.",
+    "The existing backend already handles submissions or a separate service must receive them."));
   const surge = has("visitor-admission") || /waiting room|virtual queue|admission control|待合室|入場制限|順番待ち/.test(text);
   if (bot && /rate limit|brute force|レート制限|連打/.test(text)) out.push(design("form-abuse", ["turnstile", "waf"],
     "A public form needs a human challenge and independent request limits.", "Validate Turnstile server-side and constrain repeated requests at the edge.",
@@ -243,7 +294,7 @@ export function designs(terms: ReturnType<typeof goalQuery>, current: string[], 
   const capabilities = new Set([...terms.capabilities, ...req?.capabilities ?? []]);
   const text = requestedText(terms.phrase).t;
   const need = {
-    text, current, shell: terms.shell, omit: terms.omit, semantics: req?.semantics,
+    text, current, imageFlow: terms.imageFlow, suppliedVectors: terms.suppliedVectors, shell: terms.shell, omit: terms.omit, semantics: req?.semantics,
     external: terms.external, overlaps: terms.overlaps, has: (cap: string) => capabilities.has(cap),
   };
   const candidates = [coordination, execution, storage, processing, retrieval, delivery, edge].flatMap(select => select(need))
