@@ -104,7 +104,7 @@ function keptLookup(text: string) {
   if (clauses.some(retainsStore)) return true;
   // An explicit migration source outranks a previously mentioned store. A move of
   // different named records can coexist with an independently described lookup.
-  const moves = text.match(allMoves) ?? [];
+  const moves = Array.from(text.matchAll(allMoves), match => match[0]);
   if (!moves.length) return false;
   return clauses.some(s => !migration.test(s) && store.test(s) &&
     /\b(?:reads?|lookups?|by key|cache|store)\b/.test(s) && !moves.some(move => includesLookup(move, s)));
