@@ -45,6 +45,12 @@ Before choosing, make two independent comparisons.
   Compare `mapped_role_indexes` and `unmapped_role_indexes` on the baseline and on each option. A partial
   option can be useful on its own. Identify a single design for all required jobs or state the remaining gap.
 - Search independently for a different implementation. Use `archive: true` when launch coverage matters.
+  Inspect `emerging.investigations` for a less familiar alternative, even if the current stack works.
+  Keep the other components fixed. Resolve the announcement and document references in `untrusted`.
+  A `direct_match` refers to words in a passage. Check whether they describe a supported use or an exception.
+  Treat `review_topics` and `condition_excerpts` as things to verify in current official documentation.
+  A product mentioned in a story can be an unrelated dependency. If the product is null, open the original
+  announcement and identify the service before comparing it. Never copy a billing plan from another listing.
   Review `emerging.new_listings` and the Blog, Changelog and Wrangler leads, including articles without known
   product IDs. Map each lead's `role_indexes` back to the requested jobs. Check `direct_role_indexes` for
   matches on words from the role itself. Inspect indirect matches for genuinely different approaches.
@@ -287,7 +293,10 @@ Pass `--repo <dir>` when the Worker is not in the current directory.
    recorded decision's proposal to make a check pass. After changes to Cloudflare sources, run
    `flareplan changes --refresh-sources --updates --json` or use
    `flareplan_changes({"refresh_sources":true,"updates":true})` with a network-enabled project server.
-   Read `source_refresh` and the publication coverage separately. Compare the current evidence with
+   Read `source_refresh` and the publication coverage separately. Review `decision_updates` for relevant
+   changes to the selected products, deferred or rejected options and other ways to meet a recorded need.
+   Use its own per-source `next_offset` to look beyond the first five matches. Check `timing` against
+   the actual decision and effective dates. Only a recorded impact can be triaged. Compare the current evidence with
    `previous_reason` and the original requirement before you triage an impact with
    `flareplan change triage IMP-<id> --verdict <still-valid|needs-redecision|dismissed> --json`.
 9. When unsure what to do next: `flareplan next --json`.

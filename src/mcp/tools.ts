@@ -78,7 +78,7 @@ export function createServer(options: McpOptions) {
 
   const network = options.allowNetwork;
   const offline = network ? [] : ["--offline"];
-  tool("recommend", "Compare the current Cloudflare stack, alternative designs and launches against a goal and plan. Give separate roles for multi-service requests. Check role_comparisons and evidence gaps. No account access.",
+  tool("recommend", "Compare the current Cloudflare stack, alternative designs and launches against a goal and plan. Give separate roles for multi-service requests. Check role_comparisons, emerging.investigations and evidence gaps. No account access.",
     Recommendation, true, network, async input => {
       if (input.archive && !network) return failure("recommend", new FlareplanError("E_NOT_ALLOWED", { expected: "a server started with --allow-network for archives" }));
       return invoke(options, "recommend", [
@@ -135,7 +135,7 @@ export function createServer(options: McpOptions) {
     tool("explain", "Read a recorded decision, its evidence and its reconsideration conditions.", z.strictObject({
       decision: DecId,
     }), false, false, ({ decision }) => repo("explain", ["--", decision]));
-    tool("changes", "Re-evaluate decisions, record impacts and optionally search current Cloudflare announcements.", z.strictObject({
+    tool("changes", "Re-evaluate decisions and record impacts. With updates, also compare saved choices to official announcements in decision_updates.", z.strictObject({
       ...updates, refresh_sources: z.boolean().optional().describe("Refresh recorded sources and cited catalog facts before checking decisions. Requires network access."),
     }), false, network,
       (filters) => research("changes", filters));

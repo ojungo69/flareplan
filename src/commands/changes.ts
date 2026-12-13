@@ -13,6 +13,7 @@ import { UNSAFE_CHARS } from "../core/schema/common.ts";
 import type { Model } from "../core/schema/model.ts";
 import type { ChangeImpact } from "../core/schema/records.ts";
 import { computeImpacts, notifyingImpacts, statusSubjects } from "../changes/impact.ts";
+import { decisionUpdates } from "../changes/decision-updates.ts";
 import { productStatusGaps } from "../changes/predicates.ts";
 import { suppressionRecovery } from "../changes/suppress.ts";
 import { AccountRegistryUnreadableError, loadLatestAccountSnapshot } from "../collect/account/store.ts";
@@ -97,8 +98,10 @@ export const changes: Command = (argv, ctx) =>
     const results = await runChecks(model, rulesToRun, fileCheckCache(root));
     const created = await computeImpacts(root, model, ctx.now, results, deferredRules);
     const { open, suppressionsInvalid } = await notifyingImpacts(root, model, ctx.now);
+    const watch = decisionUpdates(model, ctx.now, query);
     const [index, snapshot, publications] = await Promise.all([
-      readProductIndex(ctx.fetcher, { offline, now: ctx.now }), readProductIndex(ctx.fetcher, { offline: true, now: ctx.now }), publicationResults(ctx, query, ["changes"], options),
+      readProductIndex(ctx.fetcher, { offline, now: ctx.now }), readProductIndex(ctx.fetcher, { offline: true, now: ctx.now }),
+      publicationResults(ctx, query, ["changes"], options, watch?.visit),
     ]);
     const { state, entries } = directoryView(index);
     const listing_changes = { baseline_at: snapshot.sources[0]!.as_of, ...indexHealth(snapshot, index) };
@@ -139,9 +142,10 @@ export const changes: Command = (argv, ctx) =>
       }),
     );
     const refreshed = sync ? ` ${sync.summary}.` : "";
+    const reviews = watch?.report(index, publications.fields.updates?.sources, options.publicationOffset, untrusted, actions);
     return {
       parts: {
-        results: [...open, { directory: { ...state, basis: "catalog" }, unclassified_products: fresh.map((p) => p.slug), listing_changes, ...(sync ? { source_refresh: { checked_at: ctx.now, facts: sync.results } } : {}), ...publications.fields }],
+        results: [...open, { directory: { ...state, basis: "catalog" }, unclassified_products: fresh.map((p) => p.slug), listing_changes, ...(sync ? { source_refresh: { checked_at: ctx.now, facts: sync.results } } : {}), ...publications.fields, ...reviews }],
         actions: [...actions, ...publications.actions],
         errors: [],
         untrusted: [...untrusted, ...publications.untrusted],

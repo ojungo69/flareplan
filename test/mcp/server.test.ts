@@ -104,6 +104,34 @@ describe("local MCP stdio", () => {
     expect(await readdir(tmp)).not.toContain("state");
   });
 
+  it("returns launch leads and separate plan passages to a public MCP client without changing its project", async () => {
+    const docs = "https://developers.cloudflare.com/";
+    const product = docs + "orbit/";
+    const feed = docs + "changelog/";
+    const client = await connect(["--allow-network"], true, {
+      [docs + "directory/"]: "[**Orbit** A new tool for astronomy.](" + product + ")",
+      [product]: "# Orbit\n\nArchive lunar telemetry.\n\nOrbit is in private beta.",
+      [feed]: "Dec 3, 2026\n\n[<h2>Archive lunar telemetry</h2>](" + feed + "post/2026-12-03-orbit/)\n\n" +
+        "[Orbit](" + product + ")\n\nA new integration.\n\n```json\n" + JSON.stringify({ "@type": "BlogPosting", url: feed }) + "\n```",
+    });
+    const { e, error } = await call(client, "recommend", {
+      query: "Investigate alternatives", roles: ["archive lunar telemetry"], workers_plan: "free", ga_only: true,
+    });
+    expect(error).toBe(false);
+    expect(e.results[0]).toMatchObject({
+      emerging: {
+        investigations: [{ role_index: 0, basis: "changelog_tag", product: "orbit", documentation: "direct_match",
+          fit: "not_assessed", access: "unverified", review_topics: expect.arrayContaining(["availability", "integration"]) }],
+        sources: expect.arrayContaining([expect.objectContaining({
+          date_range: { dated: 1, undated: 0, newest_day: "2026-12-03", oldest_day: "2026-12-03" },
+        })]),
+      },
+      ga_requested: true, options: [],
+    });
+    expect(e.untrusted.some(row => row.text === "Orbit is in private beta.")).toBe(true);
+    expect(await readdir(tmp)).not.toContain("state");
+  });
+
   it("reports a partial handler assignment in MCP without exposing the names in the action", async () => {
     const client = await connect();
     const { e, error } = await call(client, "recommend", {

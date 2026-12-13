@@ -83,13 +83,18 @@ function keepProducts(reference: Reference | undefined, roles: Roles, focus: Rol
 }
 
 // A role phrase cannot override an explicit exclusion, even before a new listing has capability claims.
-function excluded(role: Roles[number], omit: Set<string>) {
+function excluded(terms: Context["searches"][number]["terms"]) {
+  const { omit, capabilities } = terms;
   if (!omit.size) return false;
-  if (role.required_products.some(id => omit.has(id))) return true;
-  return role.inferred_capabilities.some(cap => {
+  if (dependencies(capabilities).some(d => omit.has(d.product))) return true;
+  return [...capabilities].some(cap => {
     const providers = loadCatalog().products.filter(p => p.capabilities.some(c => c.capability === cap));
     return providers.length > 0 && providers.every(p => omit.has(p.id));
   });
+}
+
+export function canInvestigate(terms: Context["searches"][number]["terms"]) {
+  return !terms.declinedEmbedding && !terms.declinedModel && !excluded(terms);
 }
 
 function documents(role: Roles[number], context: Context, known: string[]) {
@@ -113,7 +118,7 @@ function comparisons(roles: Roles, reference: Reference | undefined, current: st
   return roles.flatMap(role => {
     const { terms, new_listings } = context.searches[role.index]!;
     const { omit } = terms;
-    if (terms.declinedEmbedding || terms.declinedModel || excluded(role, omit)) return [];
+    if (!canInvestigate(terms)) return [];
     const supported_alternatives = role.supported_by.filter(id => !inReference(id));
     const fresh = distinctAdditions(new_listings, known);
     const announcement_refs = leads.filter(lead => lead.direct_role_indexes.includes(role.index) &&

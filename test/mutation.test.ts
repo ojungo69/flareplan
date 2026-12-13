@@ -14,6 +14,7 @@ describe("mutation list (scripts/mutation.ts)", () => {
   it("checks that a plausible alternative cannot become a supported combination on thin evidence", () => {
     expect(MUTATIONS.map(m => m.id)).toEqual(expect.arrayContaining([
       "missing-intermediary-counts", "unchecked-page-promoted", "listing-treated-as-capability", "partial-example-applies",
+      "incidental-product-attributed", "inactive-decision-notified", "unread-conditions-trusted",
     ]));
   });
 

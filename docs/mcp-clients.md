@@ -293,14 +293,50 @@ the affected inputs with `in_query` and zero-based `role_indexes`. A role that c
 stays unmapped if even one assignment overlaps. Keep the existing recipient and confirm each form's
 destination before applying the Pages example. Only the independently assigned forms are candidates.
 
+### Follow a launch into a comparison
+
+Suppose a new browser automation service is announced. Your queue already handles retries.
+Give the original goal and both jobs to `flareplan_recommend`.
+
+```json
+{
+  "query": "Capture a screenshot after rendering. Retry failed jobs. Would a recent launch simplify this?",
+  "roles": ["browser automation", "background job queue"],
+  "current_products": ["queues"],
+  "archive": true
+}
+```
+
+Each row in `emerging.investigations` connects a job to a lead. The zero-based `role_index` is null
+for a search with just the original request. Check `keep_products` against the design and any jobs
+without documented coverage. `basis` distinguishes Changelog tags, Blog links in the cited text,
+name matches and new listings. Product links require an exact indexed documentation root and matching
+label. The reader never follows arbitrary links from an article. When attribution is unclear,
+`article_only` leaves the provider open.
+
+Resolve `announcement_refs` in `emerging.leads` and the text references in `untrusted`. The advisor
+can check up to two additional products from the index. `documentation: "direct_match"` means a scoped
+page contains relevant terms. Inspect the sentence and heading before using it. Other outcomes
+distinguish an unidentified provider, a page outside the read budget, an unavailable page, an
+incomplete check and a sample without a direct match. None rules out the feature.
+
+Use `condition_refs` to find supporting passages. `research` and the product comparison tool show up to
+three `condition_excerpts` from each product's own pages. They flag pricing, limits, availability,
+integration, migration or retirement for review, including for products without a catalog entry.
+Check `products`, its facts and integration examples independently. A release topic cannot establish
+a plan entitlement or the stage of the specific feature.
+
 The advice tool considers the most recent 50 Wrangler release entries, the Blog and Developer Changelog
-windows, and shows up to two matches per source. It searches the original goal and each job separately.
+windows. It normally shows up to two matches per source, with up to four for distinct direct role
+matches. It searches the original goal and each job separately.
 In `emerging.leads`, `role_indexes` lists the jobs that matched the visible title or excerpt, starting at zero.
 The subset `direct_role_indexes` identifies jobs whose own technical terms appeared there. A word variant
 or adjacent pair can match. Other jobs may have matched through a related term or translation. Check the
 excerpt for scope and verify the feature in current documentation. The second slot favors a job missing from the first. An empty `product_ids` can mean a service is still
 unlisted or a name is ambiguous. Read the article before attributing a feature to a product.
 Archive runs look for relevant product names and job phrases in official sitemap URLs.
+Each source's `date_range` describes the dated records read before keyword filtering and pagination.
+Unknown dates count separately. A window of old articles can still be read successfully today.
 Search terms are matched locally. For a wider search or additional archive pages
 use `flareplan_products` with a short technical topic. Failed reads appear separately from a successful
 empty search. A recommendation is a starting point for a decision. Check the official sources for constraints
@@ -376,6 +412,18 @@ window separately. Inspect the decision and `previous_reason` behind an impact b
 A denied read asks for follow-up. It cannot establish that the old reason disappeared.
 Without the refresh flag, the command uses the facts already recorded. Use `changes --offline` to skip
 all live lookups.
+
+With `updates` or `archive`, `decision_updates` gives proposed and accepted decisions a separate
+publication search. It checks the same filtered source windows before limiting the normal news list.
+The first five matches per source have their own `next_offset` for `publication_offset`. A match
+can refer to a selected, deferred or rejected product. A specific phrase from the recorded capabilities
+can surface an alternative with no catalog entry. It is a hint even if the product is familiar.
+
+Compare `timing` with the decision revision. The comparison uses UTC days. A same-day, future-dated
+or undated article does not establish that a change followed the revision. Check its actual effective
+date, the original requirements and the affected product scope. A mention alone never creates a
+persistent impact or changes the original decision. Check source status, sample limits and the visible
+title and excerpt, especially when a product name is ambiguous.
 
 ## Verified client versions
 

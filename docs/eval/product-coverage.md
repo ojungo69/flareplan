@@ -87,6 +87,24 @@ reasoning, the percentage of supported Cloudflare products or an advantage over 
 
 ## From a lead to evidence
 
+### Matching releases to products and decisions
+
+The release reader joins Changelog product tags and Blog documentation links to exact product roots
+in the index. An article can mention multiple services. A direct wording match only permits an
+investigation. It cannot supply a capability, a release stage, a plan entitlement or a project decision.
+
+Three reproducible checks exercise this boundary with synthetic public sources.
+
+| Case | Expected result | Test |
+| --- | --- | --- |
+| A new product shares a name with a sales page | A matching documentation tag identifies the documentation root. A mismatched or incomplete set of tags leaves the attribution open. | [Announcement matching](../../test/discover/recent-options.test.ts) |
+| A Blog post mentions an unrelated product far from the matched paragraph | The link remains reading material. It cannot identify the provider of the requested function. | [Recommendation](../../test/commands/recommend.test.ts) |
+| A decision's products appear after the first five news items | The decision search can still surface them, with its own pagination and publication timing. A passed-over option is distinct from a selected one. | [Decision review](../../test/commands/service-updates.test.ts) |
+
+Run `pnpm exec vitest run test/discover/recent-options.test.ts test/commands/recommend.test.ts test/commands/service-updates.test.ts`.
+The tests include unrecognized links, missing sources, clipped product names, invalid dates and an
+unrelated change to a similarly named product. Their success does not measure recall on future releases.
+
 The package includes English and Japanese workload phrases for all 217 listing IDs. The live listing indexes
 remain searchable for newly added products. The reviewed capability catalog covers 31 products and 45
 capabilities. Its [vocabulary regression](../../test/discover/catalog.test.ts) checks 595 expressions, counting

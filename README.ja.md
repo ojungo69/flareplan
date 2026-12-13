@@ -98,6 +98,8 @@ flareplan products search --query "control plane" --archive --json
 
 ### 情報源と限界
 
+[発表から比較に進む手順](docs/mcp-clients.md#follow-a-launch-into-a-comparison)では、新機能で置き換えられそうな処理、残す製品、確認すべき条件を調べられます。判断を保存済みなら、`flareplan changes --updates --json` で、以前は見送った選択肢の発表も探せます。取得日とは別に、調べた記事の公開日の範囲が分かります。
+
 | 知りたいこと | 調べる範囲 |
 | --- | --- |
 | 比較できる製品は何か | オンライン検索のたびに開発者向け Directory、文書索引、販売製品一覧を読みます。新しい掲載項目は次のリリース前でも候補に入ります。`--offline` は取得日付きの同梱索引を使います。 |
@@ -325,7 +327,7 @@ flareplan report --format html > report.html             # JavaScript の無い 
 | 対象 | 結果 | 詳細 |
 |---|---|---|
 | 設計書の 12 の開発用ケース | 12 件すべて合格 | `evals/dev`、`pnpm eval:dev` |
-| 正直さの規則のミューテーション | 27 件すべてを検出 | `docs/eval/mutation.md` |
+| 正直さの規則のミューテーション | 30 件すべてを検出 | `docs/eval/mutation.md` |
 | 公式の Cloudflare テンプレート 12 個での誤検知 | fail は 50 件中 0 件、critical も 50 件中 0 件 | `docs/eval/clean-corpus.md` |
 | 実在の一時的な D1（レベル 2） | 同時の確保 20 件で勝者は 1 件。対照では 20 件すべてが勝者になった。tested の強い合格 | `docs/eval/d1-level2.md` |
 | 実在のプロジェクトとアカウント（読み取りだけ） | 予想した 3 つの指摘のうち 2 つ。アカウントの照合は正しく unknown のまま | `docs/eval/dogfood-sync-hub.md` |

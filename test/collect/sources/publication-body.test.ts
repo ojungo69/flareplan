@@ -1,5 +1,14 @@
 import { expect, it } from "vitest";
 import { markdownBody, rssBody } from "../../../src/collect/sources/publication-body.ts";
+
+it("keeps documentation links from visible Markdown prose within the bounded article", () => {
+  const url = "https://developers.cloudflare.com/orbit/";
+  const link = "[Orbit Vault](" + url + ")";
+  const body = markdownBody("# Feature\n\nHere is " + link + ".\n\n## Related tags\n\nIgnore " + link, "Feature");
+  expect(body).toMatchObject({ links: [{ label: "Orbit Vault", url }] });
+  const ignored = markdownBody("# Feature\n\nCode: `" + link + "`\n\n~~~md\n" + link + "\n~~~\n", "Feature");
+  expect(ignored).not.toHaveProperty("links");
+});
 import { fixtureFetcher } from "../../../src/collect/sources/fetcher.ts";
 import { readPublicationWindows } from "../../../src/collect/sources/publications.ts";
 

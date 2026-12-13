@@ -1,4 +1,5 @@
 import { wholeTokenPrefix } from "../collect/sources/publication-body.ts";
+import { publicationTime } from "../collect/sources/publication-time.ts";
 import { type PublicationText, readPublicationWindows, type SourceWindow } from "../collect/sources/publications.ts";
 import { redactSourceText } from "../collect/sources/public-text.ts";
 import { makeAction } from "../core/actions.ts";
@@ -10,6 +11,7 @@ import { loadCatalog } from "./catalog.ts";
 import { englishKeyword, loadLexicon, requestedText } from "./lexicon.ts";
 import type { IndexedProduct } from "./product-index.ts";
 import { goalQuery } from "./goal.ts";
+import { citeLinks, publicationLinks, publicationSlice, reviewTopics } from "./release-signals.ts";
 import { workloadMatches } from "./workload-terms.ts";
 
 const noise = new Set((
@@ -29,8 +31,9 @@ type Source = SourceWindow["source"];
 type Options = { archive: boolean; current: string[]; shortlist: string[]; topics?: string[]; roles?: string[] };
 
 // Preserve case and whole names. A documentation and a commercial listing can share a name.
-function productNames(products: IndexedProduct[]) {
-  const tokens = (s: string) => " " + s.normalize("NFKC").replace(/[^\p{L}\p{N}]+/gu, " ").trim() + " ";
+export function productNames(products: IndexedProduct[]) {
+  // Preserve dotted numbers so a model called D1.3 cannot stand in for the D1 database.
+  const tokens = (s: string) => " " + (s.normalize("NFKC").match(/[\p{L}\p{N}]+(?:\.\d+)*/gu) ?? []).join(" ") + " ";
   const names = new Map<string, Set<string>>();
   for (const p of products) {
     for (const label of [p.name, ...p.aliases]) {
@@ -53,7 +56,7 @@ function productNames(products: IndexedProduct[]) {
         if (slugs.size === 1) ids.add(id);
       }
     }
-    return { product_ids: [...ids].slice(0, 3), mentions: [...mentions] };
+    return { product_ids: [...ids], mentions: [...mentions] };
   };
 }
 
@@ -176,6 +179,7 @@ function ranker(products: IndexedProduct[], query: string, options: Options) {
   const roles = (options.roles ?? []).map(phrase => taskMatch(phrase, []));
   const searches = [taskMatch(query, options.topics ?? []), ...roles];
   const identify = productNames(products);
+  const resolveLinks = publicationLinks(products);
   const familiar = new Set([...options.current, ...options.shortlist]);
   return (source: Source, item: PublicationText) => {
     const best = (["title", "excerpt", "body"] as const).flatMap(matched_in => searches.flatMap(match => {
@@ -189,23 +193,41 @@ function ranker(products: IndexedProduct[], query: string, options: Options) {
     const roleHits = roles.map(match => [match(title, false), match(excerpt, true)]);
     const role_indexes = roleHits.flatMap((hits, i) => hits.some(h => h?.matches) ? [i] : []);
     const direct_role_indexes = role_indexes.filter(i => roleHits[i]!.some(h => h?.direct));
-    const { product_ids, mentions } = identify(title, excerpt);
+    const { links: linked, unresolved_tags } = resolveLinks(source, publicationSlice(item, title, excerpt));
+    const links = linked.slice(0, 4);
+    const tagged = source === "changelog" && item.links.length > 0;
+    const named = identify(title, tagged ? "" : excerpt);
+    const tags = links.filter(l => l.kind === "changelog_tag").map(l => l.product);
+    const product_ids = [...new Set([...tags, ...named.product_ids])].slice(0, 3);
+    const mentions = [...new Set([...tags, ...named.mentions])];
     const alternative = !mentions.some(id => familiar.has(id)) || product_ids.some(id => !familiar.has(id));
     const summary = title + " " + excerpt;
     const priority = Number(alternative) * 2 + Number(announcement.test(summary) || revision.test(summary));
-    const published = Date.parse(item.date ?? "") || 0;
-    return { ...best, role_indexes, direct_role_indexes, published, source, stable_id: item.stable_id, title, url: item.url, date: item.date, excerpt, product_ids, mentions, priority };
+    const published = item.date ? publicationTime(item.date) || 0 : 0;
+    return { ...best, role_indexes, direct_role_indexes, published, source, stable_id: item.stable_id, title, url: item.url, date: item.date, excerpt, product_ids, links, unresolved_tags, mentions, priority };
   };
 }
 
 type Candidate = NonNullable<ReturnType<ReturnType<typeof ranker>>>;
 function choose(rows: Candidate[]) {
-  const [first, ...rest] = rows.toSorted((a, b) => byRelevance(a, b) || b.priority - a.priority || b.published - a.published);
+  const focus = new Set(rows.flatMap(row => row.direct_role_indexes)).size > 2;
+  const job = (c: Candidate) => Number(focus && c.direct_role_indexes.length > 0);
+  const [first, ...rest] = rows.toSorted((a, b) => job(b) - job(a) || byRelevance(a, b) || b.priority - a.priority || b.published - a.published);
   const next = rest[0];
   if (!first || !next) return rows;
   const uncovered = rest.find(c => c.direct_role_indexes.some(i => !first.direct_role_indexes.includes(i))) ??
     rest.find(c => c.role_indexes.some(i => !first.role_indexes.includes(i)));
-  if (uncovered) return [first, uncovered];
+  if (uncovered) {
+    const chosen = [first, uncovered];
+    const covered = new Set(chosen.flatMap(c => c.direct_role_indexes));
+    for (const row of rest) {
+      if (chosen.length === 4) break;
+      if (!row.direct_role_indexes.some(i => !covered.has(i))) continue;
+      chosen.push(row);
+      for (const i of row.direct_role_indexes) covered.add(i);
+    }
+    return chosen;
+  }
   // An ambiguous mention can still signal repeated coverage. It never identifies a product in the output.
   const other = rest.find(c => byRelevance(c, next) === 0 && c.priority === next.priority && !c.mentions.some(id => first.mentions.includes(id)));
   return [first, other ?? next];
@@ -232,19 +254,20 @@ export async function recentOptions(fetcher: Fetcher, products: IndexedProduct[]
       argv: ["recommend", "--query", "<same requirement>", ...(options.archive ? ["--archive"] : [])],
       doneWhen: "the named publication source reports ok for the same search after access is restored or the reader is updated",
     }));
-    const matched = candidates.filter(c => c.source === window.source).length;
-    return { ...window, considered: considered[window.source], matched, shown: Math.min(matched, 2) };
+    const matches = candidates.filter(c => c.source === window.source);
+    return { ...window, considered: considered[window.source], matched: matches.length, chosen: choose(matches) };
   });
-  const leads = sources.flatMap(({ source }) => choose(candidates.filter(c => c.source === source))
-    .map(({ stable_id, product_ids, role_indexes, direct_role_indexes, matched_in, title, url, excerpt, date, relevance }, i) => {
+  const leads = sources.flatMap(({ source, chosen }) => chosen
+    .map(({ stable_id, product_ids, links, unresolved_tags, role_indexes, direct_role_indexes, matched_in, title, url, excerpt, date, relevance, direct }, i) => {
       const ref = `recent.${source}[${i}]`;
       const cite = (field: string, text: string) => {
         const key = ref + "." + field;
         untrusted.push({ source: key, provenance: "documented", text });
         return key;
       };
-      return { source, stable_id, product_ids, role_indexes, direct_role_indexes, matched_in, relevance, ref, title_ref: cite("title", title), url_ref: cite("url", url),
+      return { source, stable_id, product_ids, product_links: citeLinks(links, cite), unresolved_tags, review_topics: reviewTopics(title, excerpt),
+        role_indexes, direct_role_indexes, direct_match: direct, matched_in, relevance, ref, title_ref: cite("title", title), url_ref: cite("url", url),
         excerpt_ref: excerpt ? cite("excerpt", excerpt) : null, date_ref: date ? cite("date", date) : null };
     }));
-  return { sources, leads, actions, untrusted };
+  return { sources: sources.map(({ chosen, ...s }) => ({ ...s, shown: chosen.length })), leads, actions, untrusted };
 }
