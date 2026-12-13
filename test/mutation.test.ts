@@ -11,10 +11,11 @@ describe("mutation list (scripts/mutation.ts)", () => {
     expect(checkMutations(ROOT)).toEqual([]);
   });
 
-  it("checks that a plausible alternative cannot become a supported combination on thin evidence", () => {
+  it("guards the evidence for combinations and catches stale search data", () => {
     expect(MUTATIONS.map(m => m.id)).toEqual(expect.arrayContaining([
       "missing-intermediary-counts", "unchecked-page-promoted", "listing-treated-as-capability", "partial-example-applies",
       "incidental-product-attributed", "inactive-decision-notified", "unread-conditions-trusted",
+      "changed-listing-reuses-terms", "caller-dictionary-replaced", "changed-sitemap-reuses-urls",
     ]));
   });
 

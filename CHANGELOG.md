@@ -6,6 +6,8 @@ All notable changes to FlarePlan are recorded here. The format follows
 
 ## [Unreleased]
 
+## [0.7.0] - 2026-12-14
+
 ### Added
 
 - Use one GitHub release archive with npm, pnpm, Bun or Yarn. The new `flareplan-plugin` executable
@@ -31,6 +33,9 @@ All notable changes to FlarePlan are recorded here. The format follows
 
 ### Changed
 
+- Load CLI commands on demand and reuse search terms from identical public inventory fields.
+  A changed Blog sitemap is parsed again after each fresh read. Only unchanged content can reuse
+  the parsed data. See the [timings and full-output checks](docs/eval/performance.md).
 - The reviewed catalog now has 34 products, 52 capabilities and plan conditions for 33 products.
   A private preview or a provider billing requirement can leave access unverified.
 - Check the required components even when an agent proposes an alternative in a short role phrase.
@@ -508,7 +513,8 @@ The first release.
   `unknown` for account listings older than 7 days in every rule
   (`docs/superpowers/specs/2026-12-10-decisions.md`).
 
-[Unreleased]: https://github.com/ojungo69/flareplan/compare/v0.6.0...HEAD
+[Unreleased]: https://github.com/ojungo69/flareplan/compare/v0.7.0...HEAD
+[0.7.0]: https://github.com/ojungo69/flareplan/compare/v0.6.0...v0.7.0
 [0.6.0]: https://github.com/ojungo69/flareplan/compare/v0.5.1...v0.6.0
 [0.5.1]: https://github.com/ojungo69/flareplan/compare/v0.5.0...v0.5.1
 [0.5.0]: https://github.com/ojungo69/flareplan/compare/v0.4.0...v0.5.0

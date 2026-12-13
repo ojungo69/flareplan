@@ -1,4 +1,5 @@
-import { expect, it } from "vitest";
+import sax from "sax";
+import { expect, it, vi } from "vitest";
 import type { Fetcher } from "../../../src/core/io.ts";
 import { fixtureFetcher } from "../../../src/collect/sources/fetcher.ts";
 import { readPublicationWindows } from "../../../src/collect/sources/publications.ts";
@@ -38,6 +39,32 @@ async function research(term: string, pages: Record<string, string> = base, opti
   const windows = await readPublicationWindows(url => { reads.push(url.href); return fetcher(url); }, term, options);
   return { reads, windows, blog: windows.find(w => w.source === "blog")!, changes: windows.find(w => w.source === "changelog")! };
 }
+
+it("reads the current sitemap every time and reuses parsing only for identical public XML", async () => {
+  const a = site + "demo-archive-one/";
+  const b = site + "demo-archive-two/";
+  const pages = { ...base, [shard]: sitemap([a]), [a]: metadata(a, "First demo", "Example"),
+    [b]: metadata(b, "Next demo", "Example") };
+  const spy = vi.spyOn(sax, "parser");
+  try {
+    const firstRead = await research("demo", pages);
+    const calls = spy.mock.calls.length;
+    spy.mockClear();
+    const same = await research("demo", pages);
+    expect(spy.mock.calls.length).toBeLessThan(calls);
+    expect(same.reads).toEqual(firstRead.reads);
+    expect(same.reads).toContain(shard);
+    expect(same.blog).toEqual(firstRead.blog);
+    const changed = await research("demo", { ...pages, [shard]: sitemap([b]) });
+    expect(changed.reads).toContain(b);
+    expect(changed.reads).not.toContain(a);
+    const unreadable = await research("demo", { ...pages, [shard]: "<urlset>" });
+    expect(unreadable.blog.status).toBe("partial");
+    expect(unreadable.reads).not.toContain(b);
+  } finally {
+    spy.mockRestore();
+  }
+});
 
 it("reads older Changelog pages and Blog articles listed outside RSS, preserving source dates and coverage", async () => {
   const { reads, blog, changes } = await research("storage");

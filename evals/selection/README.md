@@ -96,3 +96,9 @@ the required products, products to avoid and an optional zone plan. Each request
 Workers Paid, once with roles and once without. A hit requires all target IDs in the first option.
 The test checks explicitly excluded products separately. It also checks that every supplied role in
 these examples maps to a job. Every option still leaves fit unassessed.
+
+## Complete response replay
+
+`node evals/selection/replay.ts` checks all 296 offline requests and prints one digest of the exit codes
+and complete JSON responses. Compare it across performance changes using the same catalog, package
+version and inputs. See the [measurements and limitations](../../docs/eval/performance.md).

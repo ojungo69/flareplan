@@ -66,6 +66,22 @@ function parseSitemap(body: string, index: boolean): Sitemap {
   return { rows, limited };
 }
 
+// Recheck each HTTP response. Keep only a bounded copy of the extracted fields, never the XML or a search result.
+const parsedShards = new Map<string, string>();
+function parseShard(body: string): Sitemap {
+  if (!body.isWellFormed()) return parseSitemap(body, false);
+  const key = digestText(body);
+  const hit = parsedShards.get(key);
+  if (hit) return JSON.parse(hit) as Sitemap;
+  const parsed = parseSitemap(body, false);
+  const fields = JSON.stringify(parsed);
+  if (!parsed.limited && fields.length <= 256 * 1024) {
+    if (parsedShards.size >= SHARDS) parsedShards.delete(parsedShards.keys().next().value!);
+    parsedShards.set(key, fields);
+  }
+  return parsed;
+}
+
 function timestamp(value: string): number | null {
   if (!ISO_DATE.test(value) || !calendarDay.safeParse(value.slice(0, 10)).success) return null;
   const parsed = Date.parse(value);
@@ -141,7 +157,7 @@ async function inventory(fetcher: Fetcher, counts: ReadCounts, archive: BlogArch
   if (!map) return locators;
   const seen = new Set<string>();
   await readInOrder(shardUrls(map, archive, counts).values(), async url => {
-    const part = await readPage(fetcher, counts, "blog_sitemap_shard", url, body => parseSitemap(body, false));
+    const part = await readPage(fetcher, counts, "blog_sitemap_shard", url, parseShard);
     if (!part) return;
     const fingerprint = digestText(part.rows.map(row => row.loc).sort(compareUrls).join("\n"));
     if (seen.has(fingerprint)) {

@@ -26,6 +26,16 @@ it("rejects fabricated attributions, mismatched IDs and links outside the reply"
   }
 });
 
+it("replays complete offline answers including the unresolved exit code", async () => {
+  const { responseFor } = await import("../../evals/selection/discovery.ts");
+  const input = { workers_plan: "free", zone_plan: "unknown", existing: ["workers"], query: "Use an isolated Linux shell" };
+  const answer = await responseFor(input);
+  expect(answer.exit).toBe(4);
+  expect(JSON.parse(answer.raw)).toMatchObject({ command: "recommend", state: "needs_input", results: [{ basis: "snapshot" }] });
+  expect(await responseFor(input)).toEqual(answer);
+  expect((await responseFor(input, ["Linux shell"])).raw).not.toBe(answer.raw);
+});
+
 it("requires all roles in five results or one design and never joins unrelated designs", async () => {
   const { tally } = await import("../../evals/selection/discovery.ts");
   const required = [["first", "other"], ["second"]];
