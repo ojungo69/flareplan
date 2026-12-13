@@ -29,12 +29,17 @@ function handlesForms(before: string, after: string) {
     (/フォーム|送信先/.test(before) && /^(?:に送信|で(?:受付|処理|受け付け))/.test(after));
 }
 
-const generic = new Set(["our", "the", "a", "an", "all", "any", "your", "serverless", "static", "existing", "for", "handling"]);
+const generic = new Set([
+  "our", "the", "a", "an", "all", "every", "any", "your", "web", "submitted", "serverless", "static", "existing", "for", "handling",
+  "全", "全ての", "既存の", "送信された",
+]);
 function formName(clause: string) {
   const purpose = /\bforms? for ([a-z0-9-]+)/.exec(clause);
   if (purpose) return purpose[1]!;
-  const ja = /([\p{Script=Han}ァ-ヶー]{1,20})フォーム/u.exec(clause);
-  if (ja) return ja[1]!;
+  // The handler can precede the form with no spaces. Its name and particle are not part of the label.
+  const subjectText = clause.replace(/(?:バックエンド|pages(?: functions)?) *[でがは]/g, " ");
+  const ja = /([\p{Script=Han}ァ-ヶー][\p{Script=Han}ぁ-ゖァ-ヶー]{0,19})フォーム/u.exec(subjectText);
+  if (ja) return generic.has(ja[1]!) ? "" : ja[1]!;
   const word = /\b([a-z0-9+-]+) forms?\b/.exec(clause)?.[1];
   if (!word || generic.has(word) || predicate.test(word + " ")) return "";
   return word;
@@ -70,16 +75,17 @@ function assignments(text: string, handler: RegExp) {
 
 /** A named Pages task can coexist with a different form handled elsewhere. An unnamed
  * external handler remains authoritative if the two jobs cannot be distinguished. */
-export function formPolicy(query: string) {
-  const grouped = groupNames(query);
+export function formPolicy(parts: string[]) {
+  const grouped = parts.map(groupNames).join(". ");
   const external = assignments(grouped, backend);
   const local = assignments(grouped, pages);
   const distinct = new Set([...local].filter(name => name && !external.has(name)));
-  const elsewhere = external.size > 0 && (external.has("") || !distinct.size);
-  function externalRole(phrase: string) {
-    if (!external.size) return false;
-    const name = formName(phrase);
-    return elsewhere || (name !== "" && !distinct.has(name));
-  }
-  return { externalRole, elsewhere, handlesOnPages: local.size > 0 && !elsewhere };
+  return parts.map(text => {
+    const names = assignments(groupNames(text), pages);
+    const handlesOnPages = [...names].some(name => !external.size || (!external.has("") && distinct.has(name)));
+    const label = formName(text);
+    const ambiguous = external.has("") || !distinct.size;
+    const externalHandler = external.size > 0 && !handlesOnPages && (ambiguous || (!!label && !distinct.has(label)));
+    return { handlesOnPages, externalHandler };
+  });
 }

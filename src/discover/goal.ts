@@ -286,16 +286,16 @@ export function splitGoal(query: string, phrases: string[], ga?: boolean, curren
   const existingPages = current.includes("pages");
   const existingKV = current.includes("kv");
   const original = requestPart(query);
-  const forms = formPolicy(original.original);
   const duties = phrases.map(text => requestPart(text, [...original.excluded, ...assignedRoles(text, original.assigned)]));
+  const [originalForms, ...roleForms] = formPolicy([original, ...duties].map(part => part.original));
   const embeddings = embeddingPolicy([original, ...duties]);
-  const goal = parsePart(original, { externalHandler: forms.elsewhere, handlesOnPages: forms.handlesOnPages,
-    existingKV, existingPages, embeddings });
+  const goal = parsePart(original, { ...originalForms, existingKV, existingPages, embeddings });
   // If a job identifies where the shell runs, a different job can load a Worker independently.
   const requireShell = goal.shell && !duties.some(d => shellCommand(d.goal));
   const keepObjects = goal.excluded.includes("object-lifecycle") && !goal.capabilities.has("object-lifecycle");
-  const roles = duties.map(part => parsePart(part, {
-    existingKV, existingPages, externalHandler: goal.externalHandler || forms.externalRole(part.original), requireShell, keepObjects, embeddings,
+  const roles = duties.map((part, i) => parsePart(part, {
+    existingKV, existingPages, requireShell, keepObjects, embeddings, handlesOnPages: roleForms[i]!.handlesOnPages,
+    externalHandler: original.excluded.includes("pages-handler") || roleForms[i]!.externalHandler,
   }));
   const parts = [goal, ...roles];
   const limits = executionLimits(goal, roles);

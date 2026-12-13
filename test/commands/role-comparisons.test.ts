@@ -378,6 +378,9 @@ it.each([
   "Use LLM routing. Our existing provider handles translation. Summarize customer messages.",
   "Use LLM routing. Our existing provider handles summarization and we must translate new reports.",
   "Use LLM routing. Our existing provider handles summarization and translation. Classify incoming messages.",
+  "Our existing provider handles summarization and translation, and image generation is a new requirement. Route language model requests.",
+  "Use LLM routing. Our existing provider handles summarization and translation will be a new task.",
+  "Use LLM routing. Our existing provider handles summarization, but translation must run independently.",
   "Use LLM routing. Our existing provider handles translation for invoices and we need to summarize the new reports.",
   "Use LLM routing. Our existing provider runs inference. Also classify new messages.",
   "Route model requests to an existing translation service. Summarize customer messages.",
@@ -425,6 +428,8 @@ it.each([
   "Read invoices from KV by key. Is a migration to SQL necessary?",
   "Read invoices from KV by key. Is a SQL migration required?",
   "Read invoices from KV by key. Should we migrate the data to SQL?",
+  "Read sessions from KV by key. Should we, after maintenance, move sessions to SQL?",
+  "Read sessions from KV by key. Would we, after the next outage, need a SQL migration?",
   "Read sessions from KV by key. Should we move invoices to SQL and move sessions to SQL?",
   "Read sessions from KV by key. Should we move sessions to SQL and move invoices to SQL?",
   "Read sessions from KV by key. Should we migrate sessions to SQL or switch invoices to SQL?",
@@ -647,6 +652,7 @@ it.each([
   "Read sessions from KV by key. Read labels from KV by key. Move the labels from KV to SQL. Move sessions from KV to SQL.",
   "Read sessions from KV by key. Should we migrate invoices to SQL? Move sessions to SQL.",
   "Read sessions from KV by key. Should we move invoices to SQL, but after the next maintenance window we must move sessions to SQL.",
+  "Read sessions from KV by key. We discussed whether we should move invoices to SQL, but we must move sessions to SQL.",
   "Read sessions from KV by key. Should we migrate invoices to SQL, and should we also review plans, but we must move sessions to SQL.",
   "Read sessions from KV by key. We must switch sessions to SQL but should we move invoices to SQL?",
   "Read sessions from KV by key. Should we move invoices to SQL and do we have to evaluate costs? We must move sessions to SQL.",
@@ -953,6 +959,52 @@ it("maps named form roles to the matching handlers only", async () => {
   });
 });
 
+it.each([
+  ["Our existing backend handles contact forms.", "signup form handler on Pages"],
+  ["Our existing backend handles billing and contact forms.", "handle signup forms on Pages"],
+  ["問い合わせフォームは外部バックエンドで処理します。", "登録フォームは Pages で処理する"],
+  ["外部バックエンドで請求フォームを処理します。", "登録フォームは Pages で処理する"],
+  ["既存のバックエンドが問い合わせフォームを受け付けます。", "登録フォームは Pages で処理する"],
+])("combines an explicit Pages role with a different handler in the request %s", async (query, role) => {
+  const data = await check(role + ",form spam", query, "--current", "pages");
+  expect(data.options[0]).toMatchObject({ id: "pages-form-check", mapped_role_indexes: [0, 1],
+    products: ["pages", "turnstile"], example_fact_ids: ["SF-pages-turnstile-example"] });
+});
+
+it.each([
+  ["Our existing backend handles contact forms.", "contact form handler on Pages"],
+  ["Our existing backend handles billing and contact forms.", "contact form handler on Pages"],
+  ["Our existing backend handles all forms.", "signup form handler on Pages"],
+  ["Our existing backend handles every form.", "signup form handler on Pages"],
+  ["Our existing backend handles all web forms.", "signup form handler on Pages"],
+  ["全てのフォームは外部バックエンドで処理します。", "登録フォームは Pages で処理する"],
+  ["外部バックエンドで登録フォームを処理します。", "登録フォームは Pages で処理する"],
+  ["既存のバックエンドが問い合わせフォームを受け付けます。", "問い合わせフォームは Pages で処理する"],
+  ["既存のバックエンドで全てのフォームを処理します。", "登録フォームは Pages で処理する"],
+  ["既存のバックエンドですべてのフォームを処理します。", "登録フォームは Pages で処理する"],
+  ["すべてのフォームは外部バックエンドで処理します。", "登録フォームは Pages で処理する"],
+  ["送信されたフォームは外部バックエンドで処理します。", "登録フォームは Pages で処理する"],
+  ["問い合わせフォームは外部バックエンドで処理します。", "問い合わせフォームは Pages で処理する"],
+])("does not redirect an overlapping or unresolved form in %s", async (query, role) => {
+  const data = await check(role + ",form spam", query, "--current", "pages");
+  expect(data.options.some(o => o.products.includes("pages"))).toBe(false);
+  expect(data.options[0]).toMatchObject({ products: ["turnstile"], unmapped_role_indexes: [0] });
+});
+
+it("resolves each named handler independently across supplied roles", async () => {
+  const data = await check("existing backend handles contact forms,signup form handler on Pages,form spam",
+    "Prevent automated form submissions.", "--current", "pages");
+  expect(data.options.find(o => o.id === "pages-form-check")).toMatchObject({
+    mapped_role_indexes: [1, 2], unmapped_role_indexes: [0],
+  });
+});
+
+it("a role with the same external assignment keeps the handler outside Pages", async () => {
+  const data = await check("existing backend handles contact forms,contact form handler on Pages,form spam",
+    "Prevent automated form submissions.", "--current", "pages");
+  expect(data.options.some(o => o.products.includes("pages"))).toBe(false);
+});
+
 it("does not infer a second form from the name of an external form or a generic Pages role", async () => {
   const data = await check("handle form submissions on Pages,form spam",
     "Our existing backend handles signup forms. We have a Pages site.", "--current", "pages");
@@ -1190,6 +1242,26 @@ it.each(["画像を R2 に保存し、圧縮する。", "写真を保存し、�
     expect(data.options[0]).toMatchObject({ id: "image-processing", products: ["r2", "images"] });
     expect(data.facts.some(f => f.id.startsWith("SF-r2-images-"))).toBe(false);
   });
+
+it.each([
+  "画像を R2 に保存し、圧縮しないといけません。",
+  "画像を R2 に保存し、圧縮しないといけない。",
+  "画像を保存し、圧縮しないとならない。",
+  "写真を縮小しないといけません。",
+])("keeps an obligatory image operation in %s", async query => {
+  const data = await check("image transformation", query, "--current", "r2");
+  expect(data.options[0]).toMatchObject({ products: ["r2", "images"], mapped_role_indexes: [0] });
+  expect(data).toMatchObject({ excluded_signals: [] });
+});
+
+it.each([
+  "画像をR2に保存し、JSONを取得し、変換しない。画像は配信時にリサイズする。",
+  "写真をR2に保存し、CSVを受信し、圧縮しない。画像は配信時に最適化する。",
+  "Store photos in R2 and collect the records and do not transform them. Crop photos on demand.",
+])("does not attribute a separate refusal to a distant photo in %s", async query => {
+  const data = await check("", query, "--current", "r2");
+  expect(data.options[0]?.id).toBe("image-variants");
+});
 
 it.each(["画像を R2 に保存し、圧縮しない。", "写真を保存し、リサイズは不要。", "画像を保存し、JSON を圧縮する。"])(
   "does not infer omitted image work from %s", async goal => {

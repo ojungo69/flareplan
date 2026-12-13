@@ -24,7 +24,9 @@ const implicitJapanese = new RegExp("^ *(?:(?:保存前|アップロード前|�
 
 function imageAntecedent(prefix: string) {
   const clauses = prefix.split(sentences).at(-1)!.split(connector);
-  return visual.test(clauses.at(-1)!) || visual.test(clauses.at(-2) ?? "");
+  // English conjunctions can leave an empty last fragment immediately before the verb.
+  const subject = clauses.at(-1)!.trim() || clauses.at(-2) || "";
+  return visual.test(subject);
 }
 
 /** Generic operations such as optimizing SQL belong to their own clause.
@@ -39,7 +41,7 @@ export function requestsImageWork(text: string) {
   });
 }
 
-const decline = "[はがをも]?(?:不要|禁止|不可|しない|しません|せず|する必要はありません)";
+const decline = "[はがをも]?(?:不要|禁止|不可|しない(?!といけ|となら)|しません|せず|する必要はありません)";
 // A second verb may take an unrelated object, such as a receipt or a manifest.
 const transferred = "(?:them|it|(?:the )?(?:(?:resized|processed|converted|transformed) )?(?:images?|photos?|thumbnails?|copies|copy|results?|versions?))";
 const sameTarget = String.raw`(?=$|[,;:]| (?:${transferred}|to|in|into|on|at|and)\b)`;

@@ -50,7 +50,8 @@ function operationGroups(text: string) {
   const groups: { start: number; end: number; names: string[] }[] = [];
   for (const item of mentions.sort((a, b) => a.start - b.start)) {
     const last = groups.at(-1);
-    const parallel = /(?:ion|ence|ing|es)$/.test(item.term) || !/^[a-z]/.test(item.term);
+    const predicate = /^ (?:is|are|will|would|must|should|needs?|requires?)\b/.test(text.slice(item.end));
+    const parallel = !predicate && (/(?:ion|ence|ing|es)$/.test(item.term) || !/^[a-z]/.test(item.term));
     if (last && parallel && /^(?:,|and|or|, and|, or|と|および|及び|、)$/.test(text.slice(last.end, item.start).trim())) {
       last.end = item.end;
       last.names.push(item.name);
