@@ -104,6 +104,24 @@ describe("local MCP stdio", () => {
     expect(await readdir(tmp)).not.toContain("state");
   });
 
+  it("reports a partial handler assignment in MCP without exposing the names in the action", async () => {
+    const client = await connect();
+    const { e, error } = await call(client, "recommend", {
+      query: "Our existing backend handles membership forms.", current_products: ["pages"],
+      roles: ["membership and signup form handler on Pages", "form spam"],
+    });
+    expect(error).toBe(false);
+    expect(e.results[0]).toMatchObject({
+      form_handler_conflict: { in_query: false, role_indexes: [0] },
+      options: expect.arrayContaining([expect.objectContaining({
+        id: "pages-form-check", mapped_role_indexes: [1], unmapped_role_indexes: [0], fit: "not_assessed",
+      })]),
+    });
+    expect(e.actions.some(a => a.kind === "ask_user" && a.why.template === "recommend.confirm-form-handler")).toBe(true);
+    expect(JSON.stringify(e.actions)).not.toMatch(/membership|signup/);
+    expect(await readdir(tmp)).not.toContain("attempted-network");
+  });
+
   it.each([false, true])("lists and calls a catalog without a workspace (modern = %s)", async (modern) => {
     const client = await connect([], modern);
     const { tools } = await client.listTools();

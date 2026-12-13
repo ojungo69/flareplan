@@ -121,6 +121,18 @@ function selectCandidates(request: Request, index: ProductIndex, health: ReturnT
   return { options, roles, terms, shortlist, fresh, capabilities, comparison, rolesToCheck, searches };
 }
 
+function resolveFormAssignments(inQuery: boolean, searches: ReturnType<typeof roleSearches>, actions: Action[]) {
+  const roles = searches.filter(s => s.terms.formConflict).map(s => s.index);
+  if (!inQuery && !roles.length) return {};
+  actions.push(makeAction("recommend-form-handler", {
+    kind: "ask_user", actor: "user", template: "recommend.confirm-form-handler",
+    argv: ["help", "recommend"],
+    options: ["Identify the recipient of each form. Keep the existing backend for overlapping assignments until the intended handler is confirmed."],
+    doneWhen: "the recipient of each form has been confirmed and the revised request distinguishes the existing handler from any new handler",
+  }));
+  return { form_handler_conflict: { in_query: inQuery, role_indexes: roles } };
+}
+
 type Products = Awaited<ReturnType<typeof adviceEvidence>>["products"];
 
 function followUp(actions: Action[], request: Request, products: Products, missing: string[]) {
@@ -222,11 +234,13 @@ export const recommend: Command = (argv, ctx) => runCommand(ctx, "recommend", ar
     argv: ["products", "search", "--query", "<one missing capability>", "--updates"],
     doneWhen: "each requested role has primary evidence for at least one option or a documented reason to continue outside the current index",
   }));
+  const formAssignments = resolveFormAssignments(terms.formConflict, searches, actions);
   followUp(actions, request, products, unresolved);
   const result = {
     profile, excluded_signals: terms.excluded, ga_requested: terms.ga, basis: offline ? "snapshot" : "online", checked_at: offline ? null : now,
     declared_capabilities: request.registered?.capabilities ?? [], inferred_capabilities: [...terms.capabilities],
     ...(comparison.length ? { comparison_only_capabilities: comparison } : {}),
+    ...formAssignments,
     inventory_size: index.products.length, indexes: health.sources,
     ...alternatives, role_searches,
     emerging: { new_listings: matchingAdditions(fresh, health.healthy), sources: news?.sources ?? [], leads, history_complete: false },

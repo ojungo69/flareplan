@@ -5,7 +5,7 @@ import {
   type Assignments, assignedOnly, assignedRoles, createVector, embeddingPolicy, entirelyDeclined,
   maskExistingOperations, modelWork, operations, requestedOperations,
 } from "./model-work.ts";
-import { formPolicy } from "./form-roles.ts";
+import { formPolicy, wantsFormHandler } from "./form-roles.ts";
 import { checkImplementations } from "./implementation-questions.ts";
 
 // Mask only explicit exclusions, leaving goals such as "never lose messages" and "prevent duplicate writes" intact.
@@ -213,6 +213,7 @@ interface Context {
   keepObjects?: boolean;
   handlesOnPages?: boolean;
   externalHandler?: boolean;
+  formConflict?: boolean;
   embeddings?: ReturnType<typeof embeddingPolicy>;
 }
 
@@ -239,7 +240,7 @@ function parsePart(part: ReturnType<typeof requestPart>, context: Context) {
     if (context.keepObjects) caps.delete("object-lifecycle");
     comparison = checkImplementations(caps, phrase, !!context.existingKV);
     if (externalHandler) caps.delete("static-site-form-handler");
-    else if (context.handlesOnPages || (context.existingPages && /form handler|handle form submissions|フォーム.{0,8}(?:受け付け|受付|処理)/.test(phrase))) {
+    else if (context.handlesOnPages || (context.existingPages && wantsFormHandler(phrase))) {
       caps.add("static-site-form-handler");
     }
   });
@@ -258,7 +259,8 @@ function parsePart(part: ReturnType<typeof requestPart>, context: Context) {
   const overlaps = /overlapping intervals|任意の時間|時間帯の重複/.test(goal);
   return { ...terms, excluded, ga, omit, external, overlaps, shell, comparison, imageFlow: imageFlow(goal),
     suppliedVectors: embeddings.suppliedVectors, declinedEmbedding: embeddings.declined(goal),
-    declinedModel: !terms.capabilities.size && (part.onlyDeclined || embeddings.onlyDeclined(goal)), externalHandler };
+    declinedModel: !terms.capabilities.size && (part.onlyDeclined || embeddings.onlyDeclined(goal)),
+    formConflict: !!context.formConflict, externalHandler };
 }
 
 export function goalQuery(text: string) {
@@ -294,7 +296,7 @@ export function splitGoal(query: string, phrases: string[], ga?: boolean, curren
   const requireShell = goal.shell && !duties.some(d => shellCommand(d.goal));
   const keepObjects = goal.excluded.includes("object-lifecycle") && !goal.capabilities.has("object-lifecycle");
   const roles = duties.map((part, i) => parsePart(part, {
-    existingKV, existingPages, requireShell, keepObjects, embeddings, handlesOnPages: roleForms[i]!.handlesOnPages,
+    existingKV, existingPages, requireShell, keepObjects, embeddings, ...roleForms[i],
     externalHandler: original.excluded.includes("pages-handler") || roleForms[i]!.externalHandler,
   }));
   const parts = [goal, ...roles];

@@ -31,6 +31,8 @@ All notable changes to FlarePlan are recorded here. The format follows
 - Keep evidence about a proposed database migration or scheduled scan in view when the request
   asks whether it is needed. The optional `comparison_only_capabilities` list distinguishes those
   comparisons from required work.
+- Show `form_handler_conflict` and ask which handler receives each form when assignments overlap.
+  Consider one evidenced remaining job from the original request when the supplied roles omit it.
 - Distinguish model routing, embedding inference and indexing. Keep origin recovery separate from
   unrelated database mentions. Preserve explicit exclusions and the direction of image processing.
 

@@ -37,10 +37,17 @@ function alreadyHandled(before: string, after: string) {
 // must not inherit the provider assigned to a different job.
 export type Assignments = Map<string, Set<string>>;
 
+function passiveObject(before: string) {
+  const word = /\b([a-z-]+) $/.exec(before)?.[1];
+  if (!word || /^(?:a|an|the|our|and|or|but|then|also)$/.test(word)) return [""];
+  // A noun modifier is often singular even when the role names a collection of items.
+  return word.endsWith("s") ? [word] : [word, word + "s"];
+}
+
 function operationTargets(text: string, term: string, index: number): string[] {
   const before = text.slice(0, index);
   const after = text.slice(index + term.length);
-  if (handledByProvider(after)) return [""];
+  if (handledByProvider(after)) return passiveObject(before);
   if (/^メッセージ[をの]/.test(term)) return ["メッセージ"];
   const ja = /([^。、！？\s]{1,30})[をの]$/.exec(before)?.[1];
   if (ja) return ja === "既存" ? [""] : ja.split("と");
@@ -107,7 +114,7 @@ export function assignedRoles(role: string, assignments: ReturnType<typeof assig
 }
 
 function operationsIn(text: string) {
-  const clauses = text.split(/[.!?;。！？；、&]| (?:and|or|then|before|after|while|plus) |して|および|及び/);
+  const clauses = text.split(/[.!?;。！？；、&/+|]| (?:and|or|then|before|after|while|plus) |して|および|及び/);
   return clauses.map(part => part.trim()).filter(Boolean);
 }
 

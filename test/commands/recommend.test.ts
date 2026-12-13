@@ -142,6 +142,18 @@ it("uses an existing requirement, suppresses its private prose and keeps externa
   expect(await readdir(join(dir, ".flareplan"))).toEqual(["inputs"]);
 });
 
+it("asks the owner to resolve a handler conflict without exposing the form name", async () => {
+  const { env, result, raw } = await run(query("Pages Functions handles the privatehandbook form. Our existing backend handles all submissions."));
+  expect(result).toMatchObject({ form_handler_conflict: { in_query: true, role_indexes: [] } });
+  expect(result.options.some(o => o.products.includes("pages"))).toBe(false);
+  const action = env.actions.find(a => a.why.template === "recommend.confirm-form-handler");
+  expect(action).toMatchObject({ kind: "ask_user", actor: "user", done_when: expect.stringMatching(/each form/) });
+  expect(raw).not.toMatch(/privatehandbook/);
+  const clarified = await run(query("Pages Functions handles the signup form. Our existing backend handles invoice forms."));
+  expect(clarified.result).not.toHaveProperty("form_handler_conflict");
+  expect(clarified.env.actions.some(a => a.why.template === "recommend.confirm-form-handler")).toBe(false);
+});
+
 it("keeps an explicitly recorded capability even if its wording suggests an alternative", async () => {
   const reqs = join(dir, ".flareplan", "inputs", "requirements");
   await mkdir(reqs, { recursive: true });

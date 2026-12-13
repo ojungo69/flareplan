@@ -88,7 +88,7 @@ export function roleEvidence(roles: RoleSearches, products: Products, researched
     const requires = dependencies(terms.capabilities);
     const available = requires.every(r => !omit.has(r.product) && supportsRole(products, r.product, r.capability));
     const primary = primaryCapabilities(terms.capabilities);
-    const supported_by = row.candidates.filter(id => available && primary.length &&
+    const supported_by = row.candidates.filter(id => !terms.formConflict && available && primary.length &&
       primary.every(cap => supportsRole(products, id, cap)));
     return { ...row, new_listings: row.new_listings?.slice(0, 2) ?? null,
       inferred_capabilities, supported_by, required_products: [...new Set(requires.map(r => r.product))],

@@ -273,6 +273,11 @@ ask for model routing. Include a separate translation role only if the project n
 An explicitly declined model operation can remain in `unmapped_role_indexes` even when the other jobs have
 a joint option. Natural-language matching is approximate. Clarify ambiguous wording before proposing a change.
 
+The original goal can name an extra job absent from the supplied roles. If one checked product can
+cover the remaining functions, the tool considers completing the design with it when it is already in
+use or has its own single-product option. This step does not transfer a guarantee from one store or
+delivery system to another. A cited example may cover only two services in a larger design.
+
 For an existing KV lookup, a question about switching to SQL can leave the baseline intact. Look up
 `sql-relational` in the D1 claims for the comparison. Likewise, an object expiration policy can leave
 a scheduled scan as a comparison. The optional field lists capability IDs, and their claims can still
@@ -282,6 +287,11 @@ For a key-value lookup with a required guarantee that the KV catalog lists as a 
 consistency, a second store cannot by itself establish the guarantee for that lookup. The advisor
 leaves the lookup unmapped. Check the authority for the data and its readers. Compare an independent
 cache separately if stale reads are acceptable there.
+
+When Pages and an existing handler appear to receive the same form, `form_handler_conflict` identifies
+the affected inputs with `in_query` and zero-based `role_indexes`. A role that covers several forms
+stays unmapped if even one assignment overlaps. Keep the existing recipient and confirm each form's
+destination before applying the Pages example. Only the independently assigned forms are candidates.
 
 The advice tool considers the most recent 50 Wrangler release entries, the Blog and Developer Changelog
 windows, and shows up to two matches per source. It searches the original goal and each job separately.

@@ -321,7 +321,29 @@ it("does not treat an unknown job as an explicitly declined operation", async ()
 });
 
 it.each([
+  ["workers", "complementary-roles"],
+  ["workers-ai,r2,ai-gateway", "existing-roles"],
+])("includes an evidenced job named only by the original request alongside supplied roles on %s", async (current, design) => {
+  const data = await check("summarize reports,object storage",
+    "Ticket summarization is handled by our existing provider. Route language model requests.",
+    "--current", current, "--workers-plan", "paid");
+  expect(data.options[0]).toMatchObject({ id: design, products: expect.arrayContaining(["workers-ai", "r2", "ai-gateway"]),
+    fit: "not_assessed", unmapped: [], mapped_role_indexes: [0, 1], example_fact_ids: ["SF-gateway-workers-ai-example"] });
+  expect(data.options[0]?.products).toHaveLength(3);
+});
+
+it.each(["d1", "d1,durable-objects,r2"])("does not assign a consistency requirement to an unrelated store on %s", async current => {
+  const data = await check("browser screenshots,Git repositories", "Strong consistency is required.", "--current", current);
+  for (const option of data.options.filter(o => o.products.includes("d1"))) {
+    expect(option).toMatchObject({ unmapped: expect.arrayContaining(["browser-page-export", "git-compatible-repositories"]) });
+  }
+  expect(data.options.some(o => o.id === "complementary-roles")).toBe(false);
+});
+
+it.each([
   ["Our existing provider handles translation for invoices.", "translate support tickets"],
+  ["Ticket summarization is handled by our existing provider. Route language model requests.", "summarize reports"],
+  ["Invoice translation is handled by our existing provider.", "translate support tickets"],
   ["Our existing provider summarizes invoices.", "summarize monthly reports"],
   ["Our existing provider handles translation for invoices.", "translate invoices and translate support tickets"],
   ["Our existing provider handles translation for invoices.", "translate invoices and support tickets"],
@@ -337,6 +359,8 @@ it.each([
 it.each([
   ["Our existing provider handles translation for invoices.", "translate invoices"],
   ["Our existing provider summarizes invoices.", "summarize the invoices"],
+  ["Ticket summarization is handled by our existing provider.", "summarize tickets"],
+  ["Invoice translation is handled by our existing provider.", "translate invoices"],
   ["Our existing provider handles translation for invoices and reports.", "translate reports"],
   ["請求書の翻訳は既存サービスが処理します。", "請求書を翻訳する"],
 ])("keeps an assigned operation with the matching object when %s (%s)", async (query, job) => {
@@ -660,6 +684,7 @@ it.each([
   "Read sessions from KV by key. Should we move invoices to SQL, but after the next maintenance window we must move sessions to SQL.",
   "Read sessions from KV by key. Should we move invoices to SQL, but we have to move sessions to SQL.",
   "Read sessions from KV by key. We discussed whether we should move invoices to SQL, but we must move sessions to SQL.",
+  "Read sessions from KV by key. Should we review costs first, given that we must move sessions to SQL?",
   "Read sessions from KV by key. Should we migrate invoices to SQL, and should we also review plans, but we must move sessions to SQL.",
   "Read sessions from KV by key. We must switch sessions to SQL but should we move invoices to SQL?",
   "Read sessions from KV by key. Should we move invoices to SQL and do we have to evaluate costs? We must move sessions to SQL.",
@@ -863,8 +888,8 @@ it.each(["language model inference to generate embeddings", "generate text embed
     });
   });
 
-it("keeps an unknown operation in the search when adjacent embedding work is declined", async () => {
-  const data = await check("generate embeddings and redact identifiers,vector similarity search,object storage",
+it.each([" and ", " / ", "/", " + ", " & ", " | "])("keeps unknown work after declining embeddings with %s", async separator => {
+  const data = await check("generate embeddings" + separator + "redact identifiers,vector similarity search,object storage",
     "Use precomputed embeddings. Do not generate embeddings. Search by vector similarity.");
   expect(data.options.some(o => o.id === "complementary-roles")).toBe(false);
   expect(data.options.some(o => o.products.includes("workers-ai"))).toBe(false);
@@ -984,6 +1009,41 @@ it("maps named form roles to the matching handlers only", async () => {
   });
 });
 
+it.each(["受付しないといけない", "処理しないといけません", "受付しないとならない"])(
+  "keeps a required Pages handler for a different form in %s", async obligation => {
+    const query = "注文フォームは外部バックエンドで処理します。Pagesでお問い合わせフォームを" + obligation + "。";
+    const data = await check("form spam", query, "--current", "pages");
+    expect(data.inferred_capabilities).toContain("static-site-form-handler");
+    expect(data.options[0]).toMatchObject({ id: "pages-form-check" });
+    expect(data).not.toHaveProperty("form_handler_conflict");
+  });
+
+it.each(["受付しない", "処理しません"])("respects a rejected Pages handler in %s", async rejection => {
+  const data = await check("form spam", "Pagesでお問い合わせフォームを" + rejection + "。", "--current", "pages");
+  expect(data.inferred_capabilities).not.toContain("static-site-form-handler");
+  expect(data.options.some(o => o.products.includes("pages"))).toBe(false);
+});
+
+it("does not mark a mixed role complete because only one form can move", async () => {
+  const data = await check("contact and signup form handler on Pages,form spam",
+    "Our existing backend handles contact forms.", "--current", "pages");
+  expect(data).toMatchObject({
+    form_handler_conflict: { in_query: false, role_indexes: [0] },
+    role_searches: [{ supported_by: [] }, { supported_by: ["turnstile"] }],
+    baseline: { unmapped_role_indexes: [0, 1] },
+  });
+  expect(data.options.find(o => o.id === "pages-form-check")).toMatchObject({
+    mapped_role_indexes: [1], unmapped_role_indexes: [0], fit: "not_assessed",
+  });
+});
+
+it("maps the only unassigned Pages handler to an unnamed form job without a declared stack", async () => {
+  const data = await check("Pages Functions should handle form submissions,form spam",
+    "Pages Functions handles the contact form. Our existing backend handles invoice forms.");
+  expect(data.options[0]).toMatchObject({ id: "pages-form-check", mapped_role_indexes: [0, 1] });
+  expect(data).not.toHaveProperty("form_handler_conflict");
+});
+
 it.each([
   ["Our existing backend handles contact forms.", "signup form handler on Pages"],
   ["Our existing backend handles billing and contact forms.", "handle signup forms on Pages"],
@@ -1006,6 +1066,7 @@ it.each([
   ["外部バックエンドで登録フォームを処理します。", "登録フォームは Pages で処理する"],
   ["既存のバックエンドが問い合わせフォームを受け付けます。", "問い合わせフォームは Pages で処理する"],
   ["既存のバックエンドで全てのフォームを処理します。", "登録フォームは Pages で処理する"],
+  ["既存の問い合わせフォームは外部バックエンドで処理します。", "問い合わせフォームは Pages で処理する"],
   ["既存のバックエンドですべてのフォームを処理します。", "登録フォームは Pages で処理する"],
   ["すべてのフォームは外部バックエンドで処理します。", "登録フォームは Pages で処理する"],
   ["送信されたフォームは外部バックエンドで処理します。", "登録フォームは Pages で処理する"],
