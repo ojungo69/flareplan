@@ -104,6 +104,28 @@ it("does not borrow upload timing from another operation", async () => {
 });
 
 it.each([
+  "Resize images on demand and sign the manifest before storing it.",
+  "Sign a manifest before upload, resize images on demand.",
+  "Sign a manifest before upload and resize images on delivery.",
+  "画像を配信時に変換し、マニフェストを保存前に署名する。",
+  "マニフェストは保存前に署名して画像は配信時にリサイズする。",
+])("keeps the timing of a second operation out of an image job for %s", async query => {
+  const result = await check("object storage,image transformation", query, "--current", "r2");
+  expect(result.options[0]?.id).toBe("image-variants");
+  expect(result.options.some(o => o.id === "image-ingest")).toBe(false);
+  expect(result.facts.some(f => f.id === "SF-r2-images-upload-example")).toBe(false);
+});
+
+it.each([
+  "Resize images before upload and render receipts on demand.",
+  "公開前の画像をリサイズしてから保存し、納品書は表示時に確認する。",
+])("does not turn an unrelated delivery step into an image job for %s", async query => {
+  const result = await check("object storage,image transformation", query, "--current", "r2");
+  expect(result.options[0]?.id).toBe("image-ingest");
+  expect(result.options.some(o => o.id === "image-variants")).toBe(false);
+});
+
+it.each([
   ["language model routing across providers", "ai-gateway", "ai-inference"],
   ["言語モデルのリクエストを複数プロバイダーに振り分ける", "ai-gateway", "ai-inference"],
   ["crop and downscale product photos", "images", "object-storage"],
@@ -276,6 +298,40 @@ it("does not move an externally handled form onto a familiar Pages deployment", 
   const data = await check("serverless form handler,form spam",
     "Our form handler stays on an external backend. Limit automated submissions.", "--current", "pages");
   expect(data.options.some(o => o.products.includes("pages"))).toBe(false);
+});
+
+it.each([
+  "Our existing Pages site must handle form submissions on Pages and stop form spam. We have no external backend.",
+  "Use a serverless form handler on Pages without an existing backend.",
+  "Another product has a separate backend. Keep form handling with the current static site.",
+  "Do not send the form to an external backend. Use the Pages handler.",
+  "Do not keep the form handler on our existing backend. Move it to Pages.",
+  "The existing backend handles billing. Our Pages site needs the form handler.",
+  "外部のバックエンドはありません。既存の Pages でフォームを処理して自動登録を防ぎたい。",
+  "既存の Pages でフォームを処理したい。外部のバックエンドは請求書の発行専用です。",
+])("keeps Pages in scope if another backend is absent or unrelated for %s", async query => {
+  const result = await check("handle form submissions on Pages,form spam", query, "--current", "pages");
+  expect(result.options[0]).toMatchObject({
+    id: "pages-form-check", products: ["pages", "turnstile"], mapped_role_indexes: [0, 1],
+    example_fact_ids: ["SF-pages-turnstile-example"],
+  });
+});
+
+it.each([
+  "Keep the form handler on our existing backend.",
+  "The form handler must stay on our existing backend.",
+  "Our forms are handled by our existing backend.",
+  "Our existing backend handles billing and a separate backend handles form submissions.",
+  "Our existing backend will continue to handle form submissions.",
+  "Our existing backend handles form submissions.",
+  "Send the form to the external backend.",
+  "The form handler is on our existing backend.",
+  "フォームの送信先は外部のバックエンドです。",
+  "送信されたフォームは外部バックエンドで処理します。",
+])("honors a form handler kept elsewhere for %s", async query => {
+  const result = await check("serverless form handler,form spam", query, "--current", "pages");
+  expect(result.options.some(o => o.products.includes("pages"))).toBe(false);
+  expect(result.options.some(o => o.products.includes("turnstile"))).toBe(true);
 });
 
 it.each([
@@ -456,6 +512,19 @@ it("does not guess one direction when separate sentences in the goal require bot
 });
 
 it.each([
+  "Resize images before upload and on delivery.",
+  "Resize images on demand and before upload.",
+  "Resize some original images before upload and other images on delivery.",
+  "Resize some images on delivery and other images before storage.",
+  "画像を保存前と配信時にリサイズする。",
+  "画像を配信時とアップロード前に変換する。",
+])("connects two times to one image operation in %s", async query => {
+  const result = await check("object storage,image transformation", query, "--current", "r2");
+  expect(result.options[0]?.id).toBe("image-processing");
+  expect(result.options.map(o => o.id)).toEqual(expect.arrayContaining(["image-ingest", "image-variants"]));
+});
+
+it.each([
   ["Resize images on demand only. Do not transform images before upload.", "image-variants", "image-ingest"],
   ["Do not resize images before upload. Resize images on demand.", "image-variants", "image-ingest"],
   ["No image transformations before upload. Resize images on delivery.", "image-variants", "image-ingest"],
@@ -494,6 +563,9 @@ it.each([
 it.each([
   "Resize images before upload and keep stored originals in R2.",
   "Resize original images before upload.",
+  "Resize photos before storing them in R2.",
+  "Before uploading, resize images.",
+  "Resize images and then upload them to the bucket.",
   "Resize original images and save only the resized copy in R2.",
   "Resize images from originals before upload.",
   "画像をリサイズしてから保存する。保存済みの原本も維持する。",

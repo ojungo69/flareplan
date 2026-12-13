@@ -279,9 +279,47 @@ function independentCode(text: string) {
     (loadedAtRuntime.test(sentence) || loadedProgram.test(sentence)) && !shellCommand(sentence));
 }
 
+function sendsFormTo(before: string) {
+  if (!/ (?:on|to|at|by)$/.test(before)) return false;
+  const subject = before.slice(0, before.lastIndexOf(" "))
+    .replace(/ (?:handled|processed|received|hosted)$/, "")
+    .replace(/ (?:stays?|remains?|runs?|goes|go|is|are|be)$/, "")
+    .replace(/ continue to$/, "")
+    .replace(/ (?:must|should|will|still|already)$/, "");
+  return /\b(?:forms?|submissions?)(?: handler)?$/.test(subject);
+}
+
+function declinesBackend(before: string, after: string) {
+  return /\b(?:no|without|not using|do not use|do not have)$/.test(before) ||
+    /\b(?:not|never|don't|avoid|without) (?:send|keep|post|retain|use)\b[^,]{0,44}$/.test(before) ||
+    /(?:ない|なし|しません|ありません)/.test(after);
+}
+
+function handlesForms(before: string, after: string) {
+  if (declinesBackend(before, after)) return false;
+  const predicate = after.replace(/^(?:already|still|must|should|will) /, "").replace(/^continue to /, "");
+  const handles = /^(?:handles?|receives?|process(?:es)?|accepts?) (?:our |the )?(?:forms?|submissions?)\b/.test(predicate);
+  const keep = /\b(?:keep|use|retain)$/.test(before) && /^for (?:handling )?(?:forms?|submissions?)\b/.test(after);
+  return sendsFormTo(before) || handles || keep || /(?:フォームの)?送信先[はを]$/.test(before) ||
+    (/フォーム|送信先/.test(before) && /^(?:に送信|で(?:受付|処理|受け付け))/.test(after));
+}
+
+function externalFormHandler(query: string) {
+  const normalized = query.normalize("NFKC").toLowerCase().replaceAll(/\s+/g, " ");
+  const backend = /\b(?:external|existing|separate) (?:form )?backend\b|(?:外部|既存|別)の?バックエンド/g;
+  for (const sentence of normalized.split(/[.!?;。！？；]/)) {
+    for (const hit of sentence.matchAll(backend)) {
+      const before = sentence.slice(0, hit.index).trimEnd().replace(/ (?:an?|the|our)$/, "");
+      const after = sentence.slice(hit.index + hit[0].length).trimStart();
+      if (handlesForms(before, after)) return true;
+    }
+  }
+  return false;
+}
+
 /** Carry constraints across roles, but never combine isolated words into a new requirement. */
 export function splitGoal(query: string, phrases: string[], ga?: boolean, current: string[] = []) {
-  const externalHandler = /(?:external|existing|separate) (?:form )?backend|外部の?(?:受付|バックエンド)/i.test(query);
+  const externalHandler = externalFormHandler(query);
   const existingPages = current.includes("pages");
   const original = requestPart(query);
   const duties = phrases.map(requestPart);
