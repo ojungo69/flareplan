@@ -17,7 +17,14 @@ const tasks = operations.map(([name, en, ja]) => ({
 
 // A service name is not a request to deploy that service. Only inspect the words next
 // to this occurrence so an independent operation in the same sentence can still match.
+function handledByProvider(after: string) {
+  const provider = /^(?:that|the same|(?:our|the) (?:existing|current)) (?:provider|service|model)\b/;
+  const handled = /^ (?:is|was) (?:already )?(?:handled|performed|provided) by /;
+  return handled.test(after) && provider.test(after.replace(handled, ""));
+}
+
 function alreadyHandled(before: string, after: string) {
+  if (handledByProvider(after)) return true;
   const subject = before.replace(/\b(?:runs|handles|provides|for) $/, "");
   if (/\b(?:existing|current|our) (?:[a-z-]+ )?(?:provider|service|model) (?:already )?$|\bprovider already $/.test(subject)) return true;
   if (/^(?:済み|[はを]既存の?(?:サービス|モデル|プロバイダ)[でがに])/.test(after)) return true;
@@ -33,6 +40,7 @@ export type Assignments = Map<string, Set<string>>;
 function operationTargets(text: string, term: string, index: number): string[] {
   const before = text.slice(0, index);
   const after = text.slice(index + term.length);
+  if (handledByProvider(after)) return [""];
   if (/^メッセージ[をの]/.test(term)) return ["メッセージ"];
   const ja = /([^。、！？\s]{1,30})[をの]$/.exec(before)?.[1];
   if (ja) return ja === "既存" ? [""] : ja.split("と");
@@ -98,10 +106,14 @@ export function assignedRoles(role: string, assignments: ReturnType<typeof assig
     .map(t => t.name);
 }
 
+function operationsIn(text: string) {
+  const clauses = text.split(/[.!?;。！？；、&]| (?:and|or|then|before|after|while|plus) |して|および|及び/);
+  return clauses.map(part => part.trim()).filter(Boolean);
+}
+
 /** Keep an unknown conjunct in the search. An unmapped job may still be necessary. */
 export function entirelyDeclined(text: string, declined: string[]) {
-  const clauses = text.split(/[.!?;。！？；、&]| (?:and|or|then|before|after|while|plus) |して|および|及び/);
-  const active = clauses.map(part => part.trim()).filter(Boolean);
+  const active = operationsIn(text);
   return active.length > 0 && active.every(part => tasks.some(t => declined.includes(t.name) && part.search(t.pattern) >= 0));
 }
 
@@ -182,5 +194,7 @@ export function embeddingPolicy(parts: Part[]) {
     else if (requests(text).length && !otherModelTask(text)) caps.delete("ai-inference");
     if (!/similarity|search|nearest|\bindex|retrieval|索引|類似|検索|インデックス/.test(text)) caps.delete("vector-similarity-search");
   }
-  return { suppliedVectors, refine, declined: (text: string) => requests(text).length > 0 && !allowed(text) };
+  const declined = (text: string) => requests(text).length > 0 && !allowed(text);
+  const onlyDeclined = (text: string) => declined(text) && operationsIn(text).every(declined);
+  return { suppliedVectors, refine, declined, onlyDeclined };
 }

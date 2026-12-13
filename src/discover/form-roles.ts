@@ -76,16 +76,21 @@ function assignments(text: string, handler: RegExp) {
 /** A named Pages task can coexist with a different form handled elsewhere. An unnamed
  * external handler remains authoritative if the two jobs cannot be distinguished. */
 export function formPolicy(parts: string[]) {
-  const grouped = parts.map(groupNames).join(". ");
-  const external = assignments(grouped, backend);
-  const local = assignments(grouped, pages);
-  const distinct = new Set([...local].filter(name => name && !external.has(name)));
-  return parts.map(text => {
-    const names = assignments(groupNames(text), pages);
+  const grouped = parts.map(groupNames);
+  const external = assignments(grouped.join(". "), backend);
+  const local = grouped.map(text => assignments(text, pages));
+  const explicitRoles = new Set(local.slice(1).flatMap(names => [...names]));
+  const distinct = new Set(local.flatMap(names => [...names]).filter(name => name && !external.has(name)));
+  // An unnamed role may describe a single Pages job in the original request. Never
+  // transfer an assignment that belongs to another explicitly named role.
+  const unmatched = [...distinct].filter(name => !explicitRoles.has(name));
+  return parts.map((text, index) => {
+    const names = local[index]!;
     const handlesOnPages = [...names].some(name => !external.size || (!external.has("") && distinct.has(name)));
     const label = formName(text);
     const ambiguous = external.has("") || !distinct.size;
-    const externalHandler = external.size > 0 && !handlesOnPages && (ambiguous || (!!label && !distinct.has(label)));
+    const different = label ? !distinct.has(label) : unmatched.length !== 1;
+    const externalHandler = external.size > 0 && !handlesOnPages && (ambiguous || different);
     return { handlesOnPages, externalHandler };
   });
 }

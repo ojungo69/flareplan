@@ -258,7 +258,7 @@ function parsePart(part: ReturnType<typeof requestPart>, context: Context) {
   const overlaps = /overlapping intervals|任意の時間|時間帯の重複/.test(goal);
   return { ...terms, excluded, ga, omit, external, overlaps, shell, comparison, imageFlow: imageFlow(goal),
     suppliedVectors: embeddings.suppliedVectors, declinedEmbedding: embeddings.declined(goal),
-    declinedModel: part.onlyDeclined && !terms.capabilities.size, externalHandler };
+    declinedModel: !terms.capabilities.size && (part.onlyDeclined || embeddings.onlyDeclined(goal)), externalHandler };
 }
 
 export function goalQuery(text: string) {

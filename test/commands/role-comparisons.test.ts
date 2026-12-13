@@ -221,6 +221,9 @@ it.each([
   "Route model requests. Our chatbot provider already runs inference.",
   "Route model requests. Our existing provider already handles translation.",
   "Route model requests. Our existing provider handles summarization and translation.",
+  "Route model requests. Our existing provider handles summarization and translation is already handled by that provider.",
+  "Use LLM routing. Translation is handled by our existing provider.",
+  "Use LLM routing. Translation is already performed by the current service.",
   "Route model requests. Our existing provider handles translation and summarization.",
   "Route model requests. Our existing provider handles transcription, summarization, and translation.",
   "Use LLM routing. We use our existing service for translation and classification.",
@@ -429,6 +432,9 @@ it.each([
   "Read invoices from KV by key. Is a SQL migration required?",
   "Read invoices from KV by key. Should we migrate the data to SQL?",
   "Read sessions from KV by key. Should we, after maintenance, move sessions to SQL?",
+  "Read sessions from KV by key. Would we have to move sessions to SQL?",
+  "Read sessions from KV by key. Do we have to move sessions to SQL?",
+  "Read sessions from KV by key. Would I have to migrate to a relational database?",
   "Read sessions from KV by key. Would we, after the next outage, need a SQL migration?",
   "Read sessions from KV by key. Should we move invoices to SQL and move sessions to SQL?",
   "Read sessions from KV by key. Should we move sessions to SQL and move invoices to SQL?",
@@ -652,6 +658,7 @@ it.each([
   "Read sessions from KV by key. Read labels from KV by key. Move the labels from KV to SQL. Move sessions from KV to SQL.",
   "Read sessions from KV by key. Should we migrate invoices to SQL? Move sessions to SQL.",
   "Read sessions from KV by key. Should we move invoices to SQL, but after the next maintenance window we must move sessions to SQL.",
+  "Read sessions from KV by key. Should we move invoices to SQL, but we have to move sessions to SQL.",
   "Read sessions from KV by key. We discussed whether we should move invoices to SQL, but we must move sessions to SQL.",
   "Read sessions from KV by key. Should we migrate invoices to SQL, and should we also review plans, but we must move sessions to SQL.",
   "Read sessions from KV by key. We must switch sessions to SQL but should we move invoices to SQL?",
@@ -845,6 +852,24 @@ it.each([
   expect(result.inferred_capabilities).not.toContain("vector-similarity-search");
 });
 
+it.each(["language model inference to generate embeddings", "generate text embeddings", "run text embedding inference"])(
+  "combines the remaining search and storage jobs after declining %s", async role => {
+    const data = await check(role + ",vector similarity search,object storage",
+      "Use precomputed embeddings. Do not generate embeddings. Search by vector similarity.");
+    expect(data.options.some(o => o.products.includes("workers-ai"))).toBe(false);
+    expect(data.options.find(o => o.id === "complementary-roles")).toMatchObject({
+      products: expect.arrayContaining(["vectorize", "r2"]), mapped_role_indexes: [1, 2], unmapped_role_indexes: [0],
+      unmapped: [], fit: "not_assessed",
+    });
+  });
+
+it("keeps an unknown operation in the search when adjacent embedding work is declined", async () => {
+  const data = await check("generate embeddings and redact identifiers,vector similarity search,object storage",
+    "Use precomputed embeddings. Do not generate embeddings. Search by vector similarity.");
+  expect(data.options.some(o => o.id === "complementary-roles")).toBe(false);
+  expect(data.options.some(o => o.products.includes("workers-ai"))).toBe(false);
+});
+
 it("does not turn existing embeddings into an inference requirement", async () => {
   const result = await check("", "Use precomputed embeddings for vector similarity search");
   expect(result.inferred_capabilities).toContain("vector-similarity-search");
@@ -996,6 +1021,16 @@ it("resolves each named handler independently across supplied roles", async () =
     "Prevent automated form submissions.", "--current", "pages");
   expect(data.options.find(o => o.id === "pages-form-check")).toMatchObject({
     mapped_role_indexes: [1, 2], unmapped_role_indexes: [0],
+  });
+});
+
+it.each([
+  ["signup form handler on Pages,handle form submissions,form spam", 0, 1],
+  ["serverless form handler,signup form handler on Pages,form spam", 1, 0],
+] as const)("keeps the unnamed role unresolved alongside another explicitly assigned role %s", async (roles, named, unknown) => {
+  const data = await check(roles, "Our existing backend handles contact forms.", "--current", "pages");
+  expect(data.options.find(o => o.id === "pages-form-check")).toMatchObject({
+    mapped_role_indexes: [named, 2], unmapped_role_indexes: [unknown],
   });
 });
 

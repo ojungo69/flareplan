@@ -16,7 +16,7 @@ function confirmedMoves(sentence: string) {
   return sentence.replace(migrationEn, (term: string, index: number) => {
     const before = sentence.slice(end, index);
     // An aside can contain commas. Only a new instruction ends the question.
-    const local = before.split(/\b(?:but|however|must|shall|will|have to)\b/).at(-1)!;
+    const local = before.split(/\b(?:but|however)\b|(?:,| and) (?:we|i) (?:must|shall|will|have to)\b/).at(-1)!;
     considering = question.test(local) || /^ *is (?:an? |the )?$/.test(local) || (considering && joined.test(before));
     end = index + term.length;
     return considering ? "" : term;
