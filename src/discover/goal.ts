@@ -25,15 +25,19 @@ const scoped = new Set(["public-web-search", "custom-tcp-proxy", "public-http-tu
   "streaming-ingestion", "iceberg-analytics"]);
 const temporaryDownload = "(?:temporary|expiring|short[- ]lived) (?:s3[- ]compatible )?download (?:links?|urls?)";
 const downloadRequest = new RegExp(String.raw`\b${temporaryDownload}\b`);
-const webResults = /\b(?:search )?results? from (?:the )?(?:open|public) web\b/;
+// Match the result verb too, so "do not get ..." reaches the same refusal check as "no ...".
+const lookupVerb = "(?:(?:get(?:ting)?|fetch(?:ing)?|retriev(?:e|ing)|request(?:ing)?|return(?:ing)?|provid(?:e|ing)|obtain(?:ing)?) )?";
+const webResults = new RegExp(String.raw`\b${lookupVerb}(?:current |live |up-to-date )?(?:search )?results? from (?:the )?(?:open|public) web\b`);
 const collection = /\b(?:private|internal) (?:documents?|manuals?|handbooks?|collection|wiki)\b/;
 const materials = /(?:社内|自社|非公開|内部)の?(?:文書|資料|マニュアル|ドキュメント|手順書)/;
-const privateLookup = new RegExp(String.raw`\b(?:answers? from|search(?: only)?) (?:our |the |a )?${collection.source}`);
+const privateLookup = new RegExp(String.raw`\b(?:${lookupVerb}answers? from|search(?: only)?) (?:our |the |a )?${collection.source}`);
 const lookupJa = new RegExp(materials.source + "(?:だけ|のみ)?(?:を|も|から)?検索");
 const eventRows = "(?:structured |raw )?events?(?: rows?| records?)?";
 const feed = new RegExp(String.raw`\b(?:stream ${eventRows}|(?:feed|ingest) ${eventRows} continuously) (?:to|into) (?:apache )?iceberg\b`);
 const feedJa = /イベント(?:データ|行)?を(?:継続的に|連続して) ?iceberg(?: ?テーブル)?に(?:取り込|送)/;
-const readTable = /\b(?:query|analyze|run queries (?:on|against|over)) (?:the |an? |our |existing )?(?:apache )?iceberg tables?\b/;
+const tableSubject = "(?:the |an? |our )?(?:existing )?(?:apache )?iceberg (?:tables?|datasets?|data|lake)";
+const tableQueries = "(?:run |execute )?(?:analytical |sql )?(?<!search )queries (?:on|against|over)";
+const readTable = new RegExp(String.raw`\b(?:query|analyze|${tableQueries}) ${tableSubject}\b`);
 const readTableJa = /iceberg ?(?:テーブル)?[をで](?:集計|分析|クエリ)/;
 const signals = [
   ["web-search-routing", "web search gateway|route web search requests", "ウェブ検索用のゲートウェイ|web ?検索のリクエストを中継"],
@@ -256,6 +260,7 @@ function searchRoles(caps: Set<string>, text: string) {
 
 const transport = /\b(?:tcp|mqtt)\b|独自 ?tcp/;
 const sentences = (text: string) => text.split(/[.!?。！？;]| and (?:a |an )?(?:independent|separate) /);
+const operationClauses = (text: string) => text.split(/[.!?。！？;、]|,? (?:and|but|plus|while|then) /).map(s => s.trim());
 
 function originRoles(caps: Set<string>, text: string) {
   const proxy = /reverse proxy|behind cloudflare|hide (?:its|the) origin|protect (?:an?|the|our) (?:public )?(?:mqtt|tcp)/;
@@ -297,15 +302,33 @@ export function withoutOptionalReader(text: string) {
   return text.replace(/\boptional (?:sql )?queries\b|sql ?での(?:集計|分析)[はが](?:任意|オプション)/g, " ");
 }
 
-function icebergRoles(caps: Set<string>, text: string, namedBeforeExclusion: boolean) {
+const otherStore = /\b(?:sqlite|d1|postgres(?:ql)?|mysql|sql (?:database|server)|relational)\b|リレーショナル/;
+function readsIceberg(text: string, namedBeforeExclusion: boolean) {
   // A declined writer can be the only place the user named the format of the existing tables.
-  const existing = /\b(?:query|read|analyze) (?:the |our )?(?:existing |those |these )?tables?\b/.test(text);
-  const inherited = namedBeforeExclusion && (existing || /(?:既存|この|その)テーブル/.test(text));
-  if (!/\biceberg\b/.test(text) && !inherited) return;
+  let known = namedBeforeExclusion;
+  for (const part of operationClauses(text)) {
+    if (readTable.test(part) || readTableJa.test(part)) return true;
+    if (otherStore.test(part)) {
+      known = false;
+      continue;
+    }
+    const namesTable = /\biceberg\b/.test(part);
+    const referencesTable = /\btables?\b|\b(?:their|that|this|the) data\b|テーブル|そのデータ/.test(part) ||
+      /\bsql quer(?:y|ies)\b|sql ?(?:クエリ|で(?:集計|分析|照会))/.test(part);
+    if (namesTable || (known && referencesTable)) {
+      if (/\bsql\b|\btable queries\b|\b(?:query|read|analyze) (?:the |our )?(?:existing |those |these )?tables?\b/.test(part)) return true;
+    }
+    if (namesTable) known = true;
+  }
+  return false;
+}
+
+function icebergRoles(caps: Set<string>, text: string, namedBeforeExclusion: boolean) {
+  if (!/\biceberg\b/.test(text) && !namedBeforeExclusion) return;
   // An optional SQL reader remains an alternative. A separate site's search queries do not require it.
   const primary = withoutOptionalReader(text);
-  if (existing || readTable.test(primary) || readTableJa.test(primary) || /\bsql\b(?! database)|\btable queries\b/.test(primary)) caps.add("iceberg-analytics");
-  if ((primary !== text || caps.has("iceberg-analytics")) && !/relational|sql database|transactions?|リレーショナル|トランザクション/.test(primary)) {
+  if (readsIceberg(primary, namedBeforeExclusion)) caps.add("iceberg-analytics");
+  if ((primary !== text || caps.has("iceberg-analytics")) && !otherStore.test(primary) && !/transactions?|トランザクション/.test(primary)) {
     caps.delete("sql-relational");
   }
   if (/rest catalog|catalog api|spark|カタログ/.test(text)) caps.add("iceberg-catalog");
@@ -349,16 +372,26 @@ function collectionOnly(text: string) {
   return limited && (collection.test(site) || materials.test(site) || /\b(?:site|knowledge base|our documents?)\b|サイト内|ナレッジベース/.test(site));
 }
 
+function restrictsWeb(text: string) {
+  const lookups = operationClauses(text);
+  const limited = lookups.filter(collectionOnly);
+  if (!limited.length) return false;
+  // A clause like "only within our site" qualifies the preceding lookup.
+  const ownLookup = (part: string) => privateLookup.test(part) || lookupJa.test(part) ||
+    /\b(?:search|query|index) (?:our|the|a|this|private|internal)\b|[内を]検索/.test(part) ||
+    /\b(?:site search|search endpoint|search for agents)\b|検索エンドポイント/.test(part);
+  if (!limited.every(ownLookup)) return true;
+  const publicLookup = (part: string) => wantsWeb(part) || /\b(?:web search|public web|the internet)\b|公開(?:ウェブ|web)|インターネット全体/.test(part);
+  return !lookups.some(part => !collectionOnly(part) && publicLookup(part));
+}
+
 function outsideScope(text: string) {
   const parts = sentences(text);
   const blocked: string[] = [];
   const tcp = parts.filter(s => transport.test(s));
   if (tcp.length ? tcp.every(otherTransport) : otherTransport(text)) blocked.push("custom-tcp-proxy");
   if (/connector (?:cannot|can't) be (?:run|installed)|コネクタ(?:の設置|[はをが]運用)(?:できない|できません)/.test(text)) blocked.push("public-http-tunnel");
-  const publicLookup = (s: string) => wantsWeb(s) || /\b(?:web search|public web|the internet)\b|公開ウェブ|インターネット全体/.test(s);
-  if (parts.some(collectionOnly) && !parts.some(s => !collectionOnly(s) && publicLookup(s))) {
-    blocked.push("public-web-search");
-  }
+  if (restrictsWeb(text)) blocked.push("public-web-search");
   return blocked;
 }
 
