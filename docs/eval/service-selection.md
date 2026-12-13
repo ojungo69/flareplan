@@ -1,9 +1,11 @@
 # Service selection study
 
 The most useful improvement in these checks was to **split a complex request into short, product-neutral jobs**.
-On 16 additional requests, one conditional design named all the expected services in 4 cases using the original
+On 16 additional requests in the v0.5 series, one conditional design named all the expected services in 4 cases using the original
 wording and 11 when an agent also supplied the jobs. These counts measure candidate discovery. They cannot
-establish whether a deployment is safe, affordable or the best design.
+establish whether a deployment is safe, affordable or the best design. The
+[v0.6.0 regression check](#does-familiar-background-change-the-result) also varies what the prompt says
+about familiar products. We retain the earlier studies below.
 
 ## What did an agent choose?
 
@@ -67,7 +69,7 @@ are public. Replaying a recorded evaluation cannot predict how another agent wil
 
 ## Can the tool surface the right combination?
 
-The offline checks use two different sets of 16 requests. Each has eight Japanese and eight English requests.
+The v0.5 offline checks use two different sets of 16 requests. Each has eight Japanese and eight English requests.
 A listing hit requires all target roles in the first five products. A design hit requires them together in
 one option. We do not pool products from different options. These measures check coverage only.
 Merely retaining an existing product in the baseline does not earn a design hit.
@@ -91,7 +93,7 @@ A fresh agent received only the request, existing services and plan fields, and 
 [short role phrases](../../evals/selection/transfer-roles.json) without the expected products or rankings.
 The role-assisted run supplements the original unmodified-request protocol. The original runs on the frozen
 candidate were 10/16 and 4/16. The first role-assisted run was 15/16 and 11/16. After isolating role boundaries
-and fixing scope handling, the listing count fell by one. The table uses the release implementation.
+and fixing scope handling, the listing count fell by one. The table uses the v0.5 implementation.
 
 | Additional set | Original first five | With roles | Original designs | With roles |
 | --- | ---: | ---: | ---: | ---: |
@@ -106,6 +108,35 @@ The last category remains difficult. In the additional set, six original request
 requests produced an explicit referral for further research. A referral can coexist with a partial design and
 earns no independent credit. Missing results count as misses. Finding a proposal leaves account checks,
 interoperability, deployment safety, pricing, regional availability and limits open.
+
+## Does familiar background change the result?
+
+We replayed the same 32 public cases against the packaged index. The target IDs and role phrases were
+unchanged. Two variants mention that another project has extensive documentation and examples for familiar
+services, at the beginning or end of the request. The last variant changes the declared stack instead.
+See the [input construction and counters](../../evals/selection/README.md#familiarity-check).
+
+| Version and input | All targets in first five | In one design | In the first design |
+| --- | ---: | ---: | ---: |
+| 0.5.1, original | 25/32 | 19/32 | 19/32 |
+| 0.5.1, original plus roles | 29/32 | 26/32 | 23/32 |
+| 0.6.0, original | 26/32 | 20/32 | 20/32 |
+| 0.6.0, original with preface or postscript, each | 22/32 | 20/32 | 20/32 |
+| 0.6.0, original with extra current products | 26/32 | 20/32 | 20/32 |
+| 0.6.0, original plus roles | 31/32 | 29/32 | 29/32 |
+| 0.6.0, roles with preface, postscript or extra products, each | 31/32 | 29/32 | 29/32 |
+
+For example, the earlier version offered a queue for retrying failed jobs before the option that could
+also render a page. The later version shows both jobs together first. Each can still have unresolved
+conditions. The exact-ID misses with roles are p08, t14 and t16. The first uses the narrower Access
+policies ID. The remaining two require network products whose capabilities the catalog does not yet cover.
+Without role phrases, adding background pushes four target IDs out of the first five for t07, t09, t13 and
+t16. There were no input errors in either version. These are changes in discovery and presentation.
+
+We inspected these cases during development, including the new tests for Pages, images and failover.
+The counts cannot establish accuracy on unseen tasks or a change in the final decision a model would make.
+The check does not penalize extra products and does not test live availability or integration.
+The paired agent pilot above remains the comparison with official tools.
 
 For coverage of the live indexes and Blog windows, see the [public source audit](product-coverage.md).
 For the earlier six-task study of review quality, see the [B/C comparison](bc-comparison.md).

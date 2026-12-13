@@ -11,6 +11,12 @@ describe("mutation list (scripts/mutation.ts)", () => {
     expect(checkMutations(ROOT)).toEqual([]);
   });
 
+  it("checks that a plausible alternative cannot become a supported combination on thin evidence", () => {
+    expect(MUTATIONS.map(m => m.id)).toEqual(expect.arrayContaining([
+      "missing-intermediary-counts", "unchecked-page-promoted", "listing-treated-as-capability", "partial-example-applies",
+    ]));
+  });
+
   it("reports a duplicate id, a find that is missing or repeated, and a killer that does not exist", () => {
     const m: Mutation = { id: "m", what: "x", file: "package.json", find: '"type": "module"', replace: "", killers: ["test/mutation.test.ts"] };
     const problems = checkMutations(ROOT, [

@@ -593,6 +593,12 @@
         "capability": "preview-deployments",
         "condition": "For Git-connected Pages projects, check which preview branches are enabled. Pull requests from forks do not trigger previews. Cloudflare recommends Workers Builds for new Git-connected web apps.",
         "fact_ids": ["SF-pages-preview-git", "SF-pages-preview-pr", "SF-pages-preview-branch", "SF-pages-preview-forks", "SF-pages-new-projects"]
+      },
+      {
+        "product": "pages",
+        "capability": "static-site-form-handler",
+        "condition": "For an existing Pages site, route submissions to a Pages Function. Check compatibility and any existing backend. Evaluate Workers with static assets for a new full-stack app.",
+        "fact_ids": ["SF-pages-form-handler"]
       }
     ],
     "checked_at": "2026-12-13"

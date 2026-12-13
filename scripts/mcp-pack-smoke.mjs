@@ -38,6 +38,15 @@ try {
   } else {
     assert.deepEqual(script.plan_changes, ["dynamic-workers"]);
     assert.equal(choices.basis, "snapshot");
+    const roles = await client.callTool({ name: "flareplan_recommend", arguments: {
+      query: "Look for combinations", roles: ["background job queue", "browser screenshots"],
+    } });
+    assert.ok(!roles.isError);
+    const first = roles.structuredContent.results[0].options[0];
+    assert.deepEqual(first.products, ["queues", "browser-run"]);
+    assert.deepEqual(first.mapped_role_indexes, [0, 1]);
+    assert.deepEqual(first.example_fact_ids, ["SF-queues-browser-run-example"]);
+    assert.equal(first.fit, "not_assessed");
   }
   const result = await client.callTool({ name: "flareplan_products", arguments: { query: "workers", limit: 2 } });
   assert.ok(!result.isError);

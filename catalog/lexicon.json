@@ -103,6 +103,10 @@
     "en": ["live video", "stream video", "video streaming", "video on demand", "on-demand video", "video hosting", "live streaming", "encode video", "video playback", "video delivery", "VOD"],
     "ja": ["動画配信", "動画を配信", "動画の配信", "ライブ配信", "動画のエンコード", "動画を再生", "映像配信", "オンデマンド配信"]
   },
+  "static-site-form-handler": {
+    "en": ["form handler on Pages", "Pages Functions form handler", "handle form submissions on Pages", "handle submissions on the existing static site"],
+    "ja": ["Pages でフォームを処理", "Pages Functions でフォームを受け付け", "既存の静的サイトでフォーム送信を処理"]
+  },
   "form-bot-check": {
     "en": ["CAPTCHA", "form spam", "signup spam", "automated signups", "automated submissions", "bot protection for forms", "form bots", "bot signups", "verify human visitors", "registration bots"],
     "ja": ["フォームを bot", "フォームの bot", "フォームに bot", "自動登録を防", "自動送信を防", "フォームのスパム", "スパム投稿", "人間かどうか", "ボットによる登録", "画像認証"]

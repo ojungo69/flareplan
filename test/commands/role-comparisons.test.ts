@@ -1,0 +1,393 @@
+import { expect, it } from "vitest";
+import { main } from "../../src/cli.ts";
+import { Envelope } from "../../src/core/schema/actions.ts";
+
+const denied = async (): Promise<never> => { throw new Error("These role comparisons must stay offline."); };
+async function check(roles: string, query = "Independent tasks", ...flags: string[]) {
+  let raw = "";
+  const args = ["recommend", "--offline", "--json", "--query", query, ...flags];
+  if (roles) args.push("--roles", roles);
+  await main(args, { cwd: ".", now: "2026-12-13T00:00:00Z", fetcher: denied, exec: denied, stdout: s => { raw += s; } });
+  const env = Envelope.parse(JSON.parse(raw));
+  expect(env.errors).toEqual([]);
+  return env.results[0] as {
+    baseline: object;
+    options: { id: string; products: string[] }[];
+    role_comparisons: unknown[];
+    inferred_capabilities: string[];
+    facts: { id: string; freshness: string; quote_ref: string | null; scope_ref?: string | null }[];
+  };
+}
+
+it.each([
+  ["background job queue,browser screenshots", ["queues", "browser-run"]],
+  ["adaptive video streaming,private object storage", ["stream", "r2"]],
+  ["background job queue,Git repositories,isolated shell execution", ["queues", "artifacts", "sandbox"]],
+] as const)("surfaces the combination before partial recipes for %s", async (roles, products) => {
+  const indexes = products.map((_, i) => i);
+  const { options } = await check(roles, "Workers and KV are familiar here.", "--workers-plan", "paid");
+  expect(options[0]).toMatchObject({
+    products: expect.arrayContaining([...products]), mapped_role_indexes: indexes, unmapped_role_indexes: [],
+    unmapped: [], fit: "not_assessed",
+  });
+  expect(options.slice(1)).toContainEqual(expect.objectContaining({ unmapped_role_indexes: expect.arrayContaining([1]) }));
+});
+
+it("keeps a comparison against an already sufficient stack and changes one role at a time", async () => {
+  const result = await check("isolated code execution,Git repositories", "Independent tasks", "--current", "sandbox,artifacts,kv");
+  expect(result.baseline).toMatchObject({ mapped_role_indexes: [0, 1], unmapped_role_indexes: [] });
+  expect(result.options[0]).toMatchObject({
+    id: "existing-roles", products: ["sandbox", "artifacts"], added: [], mapped_role_indexes: [0, 1],
+    example_fact_ids: ["SF-sandbox-artifacts-example"], fit: "not_assessed",
+  });
+  expect(result.role_comparisons).toEqual([{
+    role_index: 0, reference: "baseline", other_role_indexes: [1], reference_products: ["sandbox"],
+    keep_products: ["artifacts"], supported_alternatives: ["dynamic-workers"], listing_candidates: null,
+    announcement_refs: [], documentation_matches: [], fit: "not_assessed",
+  }]);
+});
+
+it("retains shared products and required intermediaries when investigating a different implementation", async () => {
+  const result = await check("object event notifications,isolated code execution,object storage", "Independent tasks",
+    "--current", "sandbox", "--workers-plan", "paid");
+  expect(result.options[0]).toMatchObject({ mapped_role_indexes: [0, 1, 2], unmapped_role_indexes: [] });
+  expect(result.role_comparisons).toMatchObject([{
+    role_index: 1, reference: "complementary-roles", other_role_indexes: [0, 2],
+    reference_products: ["sandbox"], keep_products: ["r2", "queues"], supported_alternatives: ["dynamic-workers"],
+  }]);
+});
+
+it("requires the queue in the same option and distinguishes a missing role from unrecognized prose", async () => {
+  const data = await check("object event notifications,SQL database,normalize polarization", "Independent tasks", "--current", "r2,d1");
+  expect(data.baseline).toMatchObject({ mapped_role_indexes: [1], unmapped_role_indexes: [0, 2] });
+  expect(data.options.find(o => o.id === "object-arrival")).toMatchObject({ mapped_role_indexes: [0], unmapped_role_indexes: [1, 2] });
+});
+
+it("keeps plan and stage restrictions visible and does not move known conflicts ahead of other drafts", async () => {
+  const data = await check("background job queue,isolated shell execution", "Independent tasks", "--workers-plan", "free", "--ga-only");
+  expect(data.options[0]?.id).not.toBe("complementary-roles");
+  expect(data.options.find(o => o.id === "complementary-roles")).toMatchObject({
+    mapped_role_indexes: [0, 1], plan_changes: ["sandbox"], stage_conflicts: ["sandbox"], fit: "not_assessed",
+  });
+});
+
+it("never suggests replacing an external source of truth or reviving an excluded option", async () => {
+  const external = await check("prevent double booking,isolated code execution", "Keep existing PostgreSQL authoritative. Prevent double booking.");
+  expect(external.options[0]?.id).toBe("existing-authority");
+  expect(external.role_comparisons).toEqual([]);
+  const excluded = await check("isolated code execution,Git repositories", "Generated JavaScript. No shell, no Git.");
+  expect(excluded.role_comparisons).toEqual([]);
+  expect(excluded.options.some(o => o.products.includes("sandbox") || o.products.includes("artifacts"))).toBe(false);
+});
+
+it("does not make up role indexes when no role list is supplied", async () => {
+  const data = await check("", "Run an isolated build from a Git repository.");
+  expect(data.role_comparisons).toEqual([]);
+  expect(data.baseline).not.toHaveProperty("mapped_role_indexes");
+  expect(data.options[0]).not.toHaveProperty("unmapped_role_indexes");
+});
+
+it.each([
+  "Take a screenshot after rendering and use a background job queue for retries.",
+  "スクリーンショットの取得をキューで再試行したい。",
+])("brings a jointly mapped design forward from the original request %s", async query => {
+  const result = await check("", query, "--workers-plan", "paid");
+  expect(result.options[0]).toMatchObject({ products: expect.arrayContaining(["queues", "browser-run"]), unmapped: [] });
+  expect(result.options[0]).not.toHaveProperty("mapped_role_indexes");
+  expect(result.options.slice(1)).toContainEqual(expect.objectContaining({ products: ["queues"] }));
+});
+
+it("does not borrow upload timing from another operation", async () => {
+  const result = await check("", "Resize images on demand. Sign the manifest before storing it.", "--current", "r2");
+  expect(result.options[0]?.id).toBe("image-variants");
+  expect(result.facts.some(f => f.id === "SF-r2-images-upload-example")).toBe(false);
+});
+
+it.each([
+  ["language model routing across providers", "ai-gateway", "ai-inference"],
+  ["言語モデルのリクエストを複数プロバイダーに振り分ける", "ai-gateway", "ai-inference"],
+  ["crop and downscale product photos", "images", "object-storage"],
+  ["画像のトリミングと縮小", "images", "object-storage"],
+  ["HTTP health checks for primary and standby servers with automatic failover", "load-balancing", "scheduled-execution"],
+  ["HTTPで本番サーバーを定期監視し、障害時に予備サーバーに切り替える", "load-balancing", "scheduled-execution"],
+])("distinguishes a specialized job from familiar background services for %s", async (job, slug, unrelated) => {
+  const data = await check(job, "We use Workers, R2 and D1 elsewhere.");
+  expect(data.options[0]).toMatchObject({ products: [slug], mapped_role_indexes: [0] });
+  expect(data.inferred_capabilities).not.toContain(unrelated);
+});
+
+it.each([
+  ["host a language model to generate text", "model-gateway"],
+  ["route HTTP traffic to a model documentation page", "model-gateway"],
+  ["a scheduled job for HTTP status reports", "origin-failover"],
+  ["failover for a hosted language model provider", "origin-failover"],
+  ["crop inventory report for our farm", "image-transformation"],
+])("does not infer a different capability for %s", async (job, absent) => {
+  const data = await check(job);
+  expect(data.inferred_capabilities).not.toContain(absent);
+});
+
+it.each([
+  "The other team has many examples for D1. Monitor HTTP health checks for failover and recover traffic automatically.",
+  "HTTP監視により予備サーバーに切り替え、復旧したら戻します。D1やKVの社内事例があります。",
+])("does not join an unrelated product name to an origin recovery request in %s", async goal => {
+  const data = await check("HTTP health checks with automatic failover", goal);
+  expect(data.inferred_capabilities).not.toContain("database-time-travel");
+  expect(data.options.map(o => o.products)).toEqual([["load-balancing"]]);
+});
+
+it("preserves separate database and scheduled work when the request needs them", async () => {
+  const result = await check("SQL database,scheduled jobs",
+    "Recover our D1 database after the import. Schedule a daily job. Also monitor HTTP health for failover.");
+  expect(result.inferred_capabilities).toEqual(expect.arrayContaining(["database-time-travel", "scheduled-execution", "origin-failover"]));
+});
+
+it.each([
+  "I need a daily job. Enable HTTP health checks and failover.",
+  "バックアップを毎日実行する。HTTP定期監視で予備サーバーに切り替える。",
+])("keeps scheduled work independent of checking the servers in %s", async query => {
+  const result = await check("", query);
+  expect(result.inferred_capabilities).toEqual(expect.arrayContaining(["scheduled-execution", "origin-failover"]));
+  expect(result.options.find(o => o.id === "healthy-origins")).toMatchObject({ unmapped: ["scheduled-execution"] });
+});
+
+it("only promotes an existing pair after checking its stage", async () => {
+  const result = await check("transactional email,browser screenshots", "Two jobs", "--current", "email-service,browser-run", "--ga-only");
+  expect(result.options[0]).toMatchObject({ products: ["browser-run"] });
+  expect(result.options.find(o => o.id === "existing-roles")).toMatchObject({ stage_conflicts: ["email-service"] });
+});
+
+it.each([
+  ["Optimize JSON before writing it. Resize images on demand.", "image-variants"],
+  ["Resize images and save only the resized copy on R2", "image-ingest"],
+  ["画像を縮小して縮小版だけを保存する", "image-ingest"],
+  ["We need object storage and image transformation.", "image-processing"],
+])("respects the scope of image timing in %s", async (query, id) => {
+  const data = await check("image transformation,object storage", query, "--current", "r2");
+  expect(data.options[0]?.id).toBe(id);
+  if (id === "image-processing") expect(data.facts.some(f => f.id.startsWith("SF-r2-images-"))).toBe(false);
+});
+
+it.each([
+  "画像のトリミングは不要。元画像をオブジェクトストレージに保存する。",
+  "Keep original photos in object storage. No need to crop or downscale images.",
+])("leaves excluded image work out of %s", async query => {
+  const data = await check("", query, "--current", "r2");
+  expect(data.options[0]?.products).toEqual(["r2"]);
+  expect(data.options.every(o => !o.products.includes("images"))).toBe(true);
+  expect(data.inferred_capabilities).not.toContain("image-transformation");
+});
+
+it.each([
+  ["Use precomputed embeddings for vector similarity search.", "vector similarity search"],
+  ["We have precomputed embeddings already. Search by vector similarity. No need to generate embeddings.", "vector similarity search"],
+  ["We already have precomputed embeddings. Do not generate embeddings.", ""],
+  ["既存の埋め込みを使って類似検索したい。埋め込みの生成は不要。", "vector similarity search"],
+  ["Use precomputed embeddings. No need to generate embeddings.", "vector similarity search,run text embedding inference"],
+])("does not bring back inference through a shorter role for %s", async (query, roles) => {
+  const result = await check(roles, query);
+  if (roles) expect(result.options.some(o => o.products.includes("vectorize"))).toBe(true);
+  expect(result.options.some(o => o.products.includes("workers-ai"))).toBe(false);
+  expect(result.facts.some(f => f.id === "SF-vectorize-workers-ai-example")).toBe(false);
+  expect(result.inferred_capabilities).not.toContain("ai-inference");
+});
+
+it.each([
+  "Generate text embeddings using an inference model.",
+  "推論モデルで文章をベクトルに変換したい。",
+])("does not invent an index when the job ends at embedding generation for %s", async goal => {
+  const result = await check("", goal);
+  expect(result.options.map(o => o.products)).toEqual([["workers-ai"]]);
+  expect(result.inferred_capabilities).toContain("ai-inference");
+  expect(result.inferred_capabilities).not.toContain("vector-similarity-search");
+});
+
+it("does not turn existing embeddings into an inference requirement", async () => {
+  const result = await check("", "Use precomputed embeddings for vector similarity search");
+  expect(result.inferred_capabilities).toContain("vector-similarity-search");
+  expect(result.inferred_capabilities).not.toContain("ai-inference");
+  expect(result.options.some(o => o.products.includes("workers-ai"))).toBe(false);
+});
+
+it("keeps independent summarization without using an embedding-generation example", async () => {
+  const data = await check("vector similarity search,language model inference",
+    "We have precomputed embeddings. Do not generate embeddings. Use inference to summarize the retrieved text.");
+  expect(data.options[0]).toMatchObject({
+    products: expect.arrayContaining(["vectorize", "workers-ai"]), mapped_role_indexes: [0, 1], unmapped_role_indexes: [],
+  });
+  expect(data.facts.some(f => f.id === "SF-vectorize-workers-ai-example")).toBe(false);
+});
+
+it.each([
+  "Use existing embeddings for previously indexed documents. Generate query embeddings on demand.",
+  "文書は計算済みのベクトルを使う。検索時にクエリの埋め込みを生成したい。",
+])("permits query embedding generation when only the document vectors are supplied for %s", async query => {
+  const result = await check("run text embedding inference,vector similarity search", query);
+  expect(result.options[0]).toMatchObject({
+    products: expect.arrayContaining(["workers-ai", "vectorize"]), mapped_role_indexes: [0, 1],
+    example_fact_ids: ["SF-vectorize-workers-ai-example"],
+  });
+});
+
+it.each([
+  ["Do not generate document embeddings. Generate query embeddings on demand and search a vector index.", ""],
+  ["Do not generate query embeddings. Generate document embeddings for vector similarity search.", ""],
+  ["Use precomputed document vectors for vector similarity search.", "generate query embeddings,vector similarity search"],
+  ["文書の埋め込みの生成は不要。クエリの埋め込みを生成し、類似検索をする。", ""],
+])("keeps a request to embed one side when the other side is already supplied for %s", async (query, roles) => {
+  const result = await check(roles, query);
+  expect(result.inferred_capabilities).toEqual(expect.arrayContaining(["ai-inference", "vector-similarity-search"]));
+  expect(result.options[0]).toMatchObject({
+    products: expect.arrayContaining(["workers-ai", "vectorize"]), example_fact_ids: ["SF-vectorize-workers-ai-example"],
+  });
+});
+
+it.each([
+  ["Use precomputed query vectors and precomputed document vectors for vector similarity search.", ""],
+  ["Use precomputed query and document embeddings for similarity search.", "vector similarity search"],
+  ["Do not generate document embeddings. Use a vector index for similarity search.", "generate document embeddings,vector similarity search"],
+  ["Do not generate embeddings. Use a vector index for similarity search.", "generate query embeddings,vector similarity search"],
+])("respects supplied vectors when there is no independent generation request for %s", async (query, roles) => {
+  const result = await check(roles, query);
+  expect(result.inferred_capabilities).not.toContain("ai-inference");
+  expect(result.options.some(o => o.products.includes("workers-ai"))).toBe(false);
+  expect(result.facts.some(f => f.id === "SF-vectorize-workers-ai-example")).toBe(false);
+});
+
+it.each([
+  "Do not generate document embeddings. Do not generate query embeddings.",
+  "Do not generate query embeddings. Do not generate document embeddings.",
+  "文書の埋め込みの生成は不要。クエリの埋め込みの生成も不要。",
+  "Use precomputed document and query vectors.",
+  "Use precomputed query vectors and precomputed document vectors.",
+  "Do not generate embeddings.",
+])("a generic role cannot override restrictions on both sources for %s", async constraint => {
+  const phrases = ["run text embedding inference", "generate text embeddings"];
+  const cases = await Promise.all(phrases.map(role =>
+    check(role + ",vector similarity search", constraint + " Use an existing index for vector similarity search.")));
+  for (const result of cases) {
+    expect(result.inferred_capabilities).not.toContain("ai-inference");
+    expect(result.options[0]).toMatchObject({ products: ["vectorize"], unmapped_role_indexes: [0] });
+    expect(result.facts.some(f => f.id === "SF-vectorize-workers-ai-example")).toBe(false);
+  }
+});
+
+it("does not move an externally handled form onto a familiar Pages deployment", async () => {
+  const data = await check("serverless form handler,form spam",
+    "Our form handler stays on an external backend. Limit automated submissions.", "--current", "pages");
+  expect(data.options.some(o => o.products.includes("pages"))).toBe(false);
+});
+
+it.each([
+  "Keep an existing backend for handling form submissions. No form handler on Pages.",
+  "フォームの送信先は外部のバックエンドです。Pages でフォームを処理する必要はありません。",
+])("applies the caller's decision on the existing form handler across all searches for %s", async goal => {
+  const result = await check("form spam,form handler on Pages", goal, "--current", "pages");
+  expect(result.options.some(o => o.products.includes("pages"))).toBe(false);
+  expect(result.facts.some(f => f.id === "SF-pages-turnstile-example")).toBe(false);
+  expect(result.inferred_capabilities).not.toContain("static-site-form-handler");
+});
+
+it("respects the shell in a supplied role when proposing execution options for the main request", async () => {
+  const data = await check("durable workflow in a shell", "Use JavaScript loaded at runtime.");
+  expect(data.options.some(o => o.products.includes("dynamic-workers"))).toBe(false);
+  expect(data.options.find(o => o.id === "resumable-steps")).toMatchObject({ mapped_role_indexes: [], unmapped_role_indexes: [0] });
+});
+
+it.each([
+  ["background job queue,browser screenshots", "Run the job later", "queues-browser-run"],
+  ["private object storage,image resizing", "Resize images from originals in the bucket", "r2-images-delivery"],
+  ["Workers at runtime,durable multi-step workflow", "Run a different JavaScript workflow per customer", "dynamic-workflows"],
+  ["run text embedding inference,vector similarity search", "Create an index of embeddings with Workers AI", "vectorize-workers-ai"],
+  ["AI Gateway,run text embedding inference", "Route model requests through a gateway and use inference", "gateway-workers-ai"],
+  ["object event notifications", "Notify us on object creation", "r2-queues"],
+  ["streaming ingestion,Apache Iceberg REST catalog", "Ingest streaming events into an Iceberg table", "basin-ingest"],
+  ["query Iceberg tables", "Query Iceberg with SQL", "basin-query"],
+])("cites the integration for %s once and keeps it distinct from eligibility", async (roles, description, key) => {
+  const data = await check(roles, description, "--workers-plan", "paid");
+  const id = "SF-" + key + "-example";
+  expect(data.options).toContainEqual(expect.objectContaining({ example_fact_ids: expect.arrayContaining([id]), fit: "not_assessed" }));
+  const facts = data.facts.filter(f => f.id === id);
+  expect(facts).toHaveLength(1);
+  expect(facts[0]).toMatchObject({ freshness: "snapshot", quote_ref: expect.any(String), scope_ref: expect.any(String) });
+});
+
+it.each([
+  "Run a different JavaScript workflow loaded at runtime per tenant and resume after approval.",
+  "テナント別の JavaScript を実行時に読み込み、各ワークフローを承認後に再開する。",
+])("distinguishes per-tenant durable code from a fixed automation for %s", async goal => {
+  const result = await check("", goal, "--workers-plan", "free");
+  expect(result.options[0]).toMatchObject({
+    id: "dynamic-workflow", products: ["dynamic-workers", "workflows"], plan_changes: expect.arrayContaining(["dynamic-workers"]),
+    example_fact_ids: ["SF-dynamic-workflows-example"], fit: "not_assessed",
+  });
+});
+
+it.each([
+  "Run a fixed Workflow after each order.",
+  "Run JavaScript loaded at runtime. No workflows.",
+  "Run a tenant workflow from a Linux shell.",
+  "Use Dynamic Workers for a workflow that must run a Linux shell.",
+  "Use dynamic workers for workflows on Linux from a shell.",
+  "Load a CSV file at runtime in a JavaScript workflow.",
+  "The JavaScript Workflow loads a CSV file at runtime.",
+])("avoids a runtime workflow when it would not help with %s", async goal => {
+  const data = await check("", goal);
+  expect(data.facts.some(f => f.id === "SF-dynamic-workflows-example")).toBe(false);
+});
+
+it("does not propose a runtime-loaded Worker through a generic pair when a shell is required", async () => {
+  const result = await check("workers at runtime,durable workflows", "Run the loaded workflow inside a Linux shell.");
+  expect(result.options.some(o => o.products.includes("dynamic-workers"))).toBe(false);
+  expect(result.role_comparisons).not.toContainEqual(expect.objectContaining({
+    supported_alternatives: expect.arrayContaining(["dynamic-workers"]),
+  }));
+});
+
+it.each([
+  "Resize images before uploading them to the R2 bucket",
+  "画像をリサイズしてからバケットに保存する",
+])("preserves the storage direction for %s", async goal => {
+  const result = await check("", goal, "--current", "r2");
+  expect(result.options[0]).toMatchObject({ id: "image-ingest", products: ["r2", "images"], example_fact_ids: ["SF-r2-images-upload-example"] });
+  expect(result.facts.some(f => f.id === "SF-r2-images-delivery-example")).toBe(false);
+});
+
+it("does not assume notifications merely because a job uses both storage and a queue", async () => {
+  const data = await check("object storage,async messaging");
+  expect(data.options.some(o => o.products.includes("queues") && o.products.includes("r2"))).toBe(true);
+  expect(data.facts.some(f => f.id === "SF-r2-queues-example")).toBe(false);
+});
+
+it.each([
+  ["画像をリサイズしてからバケットに保存する", "object storage,image transformation"],
+  ["Two responsibilities", "object storage,resize images before uploading them"],
+] as const)("keeps a generic role from reversing the chosen image flow for %s", async (goal, roles) => {
+  const data = await check(roles, goal, "--current", "r2");
+  expect(data.options.some(o => o.id === "image-ingest")).toBe(true);
+  expect(data.options.some(o => o.id === "image-variants")).toBe(false);
+  expect(data.facts.some(f => f.id === "SF-r2-images-delivery-example")).toBe(false);
+});
+
+it("does not manufacture a current option by inserting a missing dependency", async () => {
+  const roles = "object event notifications,transactional email";
+  const missing = await check(roles, "Two jobs", "--current", "r2,email-service");
+  expect(missing.options.some(o => o.id === "existing-roles")).toBe(false);
+  const existing = await check(roles, "Two jobs", "--current", "r2,email-service,queues");
+  expect(existing.options.find(o => o.id === "existing-roles")).toMatchObject({
+    products: expect.arrayContaining(["r2", "email-service", "queues"]), unmapped_role_indexes: [], added: [],
+  });
+});
+
+it("keeps an existing static site in the design only when it needs to host the handler", async () => {
+  const data = await check("serverless form handler,embedded bot check with token validation",
+    "Handle signups on the existing site.", "--current", "pages");
+  expect(data.options[0]).toMatchObject({
+    products: ["pages", "turnstile"], added: ["turnstile"], mapped_role_indexes: [0, 1],
+    example_fact_ids: ["SF-pages-turnstile-example"],
+  });
+  const separate = await check("form spam", "The form goes to our existing backend.", "--current", "pages");
+  expect(separate.options[0]?.products).toEqual(["turnstile"]);
+  const fresh = await check("serverless form handler,form spam", "Start a new site.");
+  expect(fresh.options.some(o => o.products.includes("pages"))).toBe(false);
+});

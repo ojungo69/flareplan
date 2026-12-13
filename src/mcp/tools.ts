@@ -78,7 +78,7 @@ export function createServer(options: McpOptions) {
 
   const network = options.allowNetwork;
   const offline = network ? [] : ["--offline"];
-  tool("recommend", "Compare Cloudflare designs against a goal, existing products and plan. Check recent alternatives, useful combinations and blockers. No account access.",
+  tool("recommend", "Compare the current Cloudflare stack, alternative designs and launches against a goal and plan. Give separate roles for multi-service requests. Check role_comparisons and evidence gaps. No account access.",
     Recommendation, true, network, async input => {
       if (input.archive && !network) return failure("recommend", new FlareplanError("E_NOT_ALLOWED", { expected: "a server started with --allow-network for archives" }));
       return invoke(options, "recommend", [

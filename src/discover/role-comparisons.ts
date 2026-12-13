@@ -1,0 +1,122 @@
+import { loadCatalog } from "./catalog.ts";
+import type { compareDesigns } from "./design-comparison.ts";
+import { directRoleMatcher, type recentOptions } from "./recent-options.ts";
+import { distinctAdditions, listingKey, matchingAdditions, type roleEvidence, type roleSearches } from "./role-search.ts";
+
+type Alternatives = ReturnType<typeof compareDesigns>;
+type Roles = ReturnType<typeof roleEvidence>;
+type Leads = Awaited<ReturnType<typeof recentOptions>>["leads"];
+type Path = Alternatives["baseline"];
+type Source = { url_ref: string; quote_ref: string };
+type Reading = {
+  slug: string;
+  excerpts: Source[];
+  pages: { url_ref: string; status: string; suspicious_content: boolean | null }[];
+};
+interface Context {
+  leads: Leads;
+  healthy: boolean;
+  omit: Set<string>;
+  readings: Reading[];
+  quotes: Map<string, string>;
+  searches: ReturnType<typeof roleSearches>;
+  requiredCount: number;
+}
+
+function mapRoles<T extends Path>(path: T, roles: Roles) {
+  const has = (id: string) => path.products.includes(id);
+  const mapped_role_indexes: number[] = [];
+  const unmapped_role_indexes: number[] = [];
+  for (const role of roles) {
+    const mapped = role.supported_by.some(has) && role.required_products.every(has);
+    (mapped ? mapped_role_indexes : unmapped_role_indexes).push(role.index);
+  }
+  return { ...path, mapped_role_indexes, unmapped_role_indexes };
+}
+
+type Reference = ReturnType<typeof mapRoles> & { id: string };
+const coversRoles = (path: Reference) => !path.unmapped.length && !path.unmapped_role_indexes.length;
+const coversAnyRole = (path: Reference) => path.mapped_role_indexes.length > 0;
+
+// Order by joint coverage only. No implication about unverified constraints or deployment readiness.
+type Option = Alternatives["options"][number] & { unmapped_role_indexes?: number[] };
+function prioritize(row: Option) {
+  return !row.unmapped.length && !row.unmapped_role_indexes?.length &&
+    !row.plan_changes.length && !row.purchases.length && !row.stage_conflicts.length;
+}
+
+function ordered<T extends Option>(options: T[], multiple: boolean) {
+  if (!multiple || options.some(o => o.id === "existing-authority")) return options;
+  return options.toSorted((a, b) => Number(prioritize(b)) - Number(prioritize(a)));
+}
+
+function referenceFor(baseline: Reference, options: Reference[]) {
+  if (coversRoles(baseline)) return baseline;
+  return options.find(coversRoles) ?? [baseline, ...options].find(coversAnyRole);
+}
+
+/** Preserve any component still needed by a different job, including shared stores and intermediaries. */
+function keepProducts(reference: Reference | undefined, roles: Roles, index: number) {
+  if (!reference) return [];
+  const retained = roles.filter(r => r.index !== index && reference.mapped_role_indexes.includes(r.index))
+    .flatMap(r => [...r.supported_by, ...r.required_products]);
+  return reference.products.filter(id => retained.includes(id));
+}
+
+// A role phrase cannot override an explicit exclusion, even before a new listing has capability claims.
+function excluded(role: Roles[number], omit: Set<string>) {
+  if (!omit.size) return false;
+  if (role.required_products.some(id => omit.has(id))) return true;
+  return role.inferred_capabilities.some(cap => {
+    const providers = loadCatalog().products.filter(p => p.capabilities.some(c => c.capability === cap));
+    return providers.length > 0 && providers.every(p => omit.has(p.id));
+  });
+}
+
+function documents(role: Roles[number], context: Context, known: string[]) {
+  if (!context.readings.length) return [];
+  const seen = new Set(known.map(listingKey));
+  const direct = directRoleMatcher(context.searches[role.index]!.terms.phrase);
+  return context.readings.flatMap(({ slug, excerpts, pages }) => {
+    if (seen.has(listingKey(slug)) || !role.candidates.includes(slug) || role.supported_by.includes(slug)) return [];
+    const hit = excerpts.find(ex => pages.some(p => p.url_ref === ex.url_ref && p.status === "ok" && p.suspicious_content === false) &&
+      direct(context.quotes.get(ex.quote_ref) ?? ""));
+    if (!hit) return [];
+    seen.add(listingKey(slug));
+    return [{ product: slug, quote_ref: hit.quote_ref, url_ref: hit.url_ref }];
+  });
+}
+
+function comparisons(roles: Roles, reference: Reference | undefined, current: string[], context: Context) {
+  const { leads, healthy, omit } = context;
+  const inReference = (id: string) => reference?.products.includes(id) ?? false;
+  const known = [...current, ...reference?.products ?? []];
+  return roles.flatMap(role => {
+    if (context.searches[role.index]!.terms.declinedEmbedding || excluded(role, omit)) return [];
+    const supported_alternatives = role.supported_by.filter(id => !inReference(id));
+    const fresh = distinctAdditions(context.searches[role.index]!.new_listings, known);
+    const announcement_refs = leads.filter(lead => lead.direct_role_indexes.includes(role.index) &&
+      !lead.product_ids.some(id => omit.has(id))).map(lead => lead.ref);
+    const documentation_matches = documents(role, context, known);
+    if (!supported_alternatives.length && !fresh.length && !announcement_refs.length && !documentation_matches.length) return [];
+    return [{
+      role_index: role.index, reference: reference?.id ?? null,
+      other_role_indexes: roles.filter(r => r.index !== role.index).map(r => r.index),
+      reference_products: role.supported_by.filter(inReference),
+      keep_products: keepProducts(reference, roles, role.index),
+      supported_alternatives, listing_candidates: matchingAdditions(fresh, healthy),
+      announcement_refs, documentation_matches, fit: "not_assessed",
+    }];
+  });
+}
+
+/** Compare one job at a time. Listing and article matches never add a product to a design. */
+export function compareRoles(designs: Alternatives, roles: Roles, context: Context) {
+  const multiple = roles.length > 1 || context.requiredCount > 1;
+  if (!roles.length) return { ...designs, options: ordered(designs.options, multiple), role_comparisons: [] };
+  const baseline = mapRoles(designs.baseline, roles);
+  const options = ordered(designs.options.map(o => mapRoles(o, roles)), multiple);
+  if (options.some(o => o.id === "existing-authority")) return { baseline, options, role_comparisons: [] };
+  const reference = referenceFor({ ...baseline, id: "baseline" }, options);
+  return { baseline, options, role_comparisons: comparisons(roles, reference, baseline.products, context) };
+}

@@ -1295,6 +1295,154 @@
           "context_sha256": "49523a52aa1ec30da6b4c3c94d925cd46afad658cd8efe36049d9ea1c311c1fe"
         }
       ]
+    },
+    {
+      "topic": "Scoped examples for combinations and form handling on existing Pages sites",
+      "facts": [
+        {
+          "id": "dynamic-workflows-example",
+          "url": "https://developers.cloudflare.com/dynamic-workers/usage/dynamic-workflows/",
+          "quote": "You can run a Workflow inside a Dynamic Worker to get durable execution for code that is loaded at runtime.",
+          "claim": "A Workflow can run inside a Worker loaded at runtime.",
+          "applies_to": "Dynamic Workflows using the documented loader and library. Check the runtime, bindings and durable step constraints.",
+          "product": "Dynamic Workers",
+          "section": "Dynamic Workflows",
+          "verified": true,
+          "fetched_at": "2026-12-12T23:13:05.542Z",
+          "raw_sha256": "983afcf8ea4cb6d47a5960f3f919144be92c9dd666bfc4cadd8405cbdc748495",
+          "context_sha256": "0558a5f8e9dc70d89f75551a3a69bc12671bc664ca222fbebc19b145e405c53c"
+        },
+        {
+          "id": "queues-browser-run-example",
+          "url": "https://developers.cloudflare.com/queues/tutorials/web-crawler-with-browser-run/",
+          "quote": "This tutorial explains how to build and deploy a web crawler with Queues, Browser Run, and Puppeteer.",
+          "claim": "The tutorial sends browser work through Queues.",
+          "applies_to": "A Puppeteer crawler using Browser Run and Queues. Check rendering readiness, concurrency and result storage for a different job.",
+          "product": "Queues",
+          "section": "Build a web crawler with Queues and Browser Run",
+          "verified": true,
+          "fetched_at": "2026-12-12T23:13:05.758Z",
+          "raw_sha256": "d5f11a515ac446e9f4363294fba427525b5bdc7b1df50f2c6fd20d19741358a1",
+          "context_sha256": "75ff42bbcb9d94d656112bcdb7b791f9159e22ca204b29be8ec4a90438a48333"
+        },
+        {
+          "id": "basin-ingest-example",
+          "url": "https://developers.cloudflare.com/basin-pipelines/sinks/available-sinks/r2-data-catalog/",
+          "quote": "Basin Catalog sinks write processed data from pipelines as Apache Iceberg ↗︎ tables to Basin Catalog.",
+          "claim": "The catalog sink creates Iceberg tables from pipeline output.",
+          "applies_to": "A Basin Catalog sink on an R2 bucket. Verify the writer configuration and batching delays.",
+          "product": "Basin Pipelines",
+          "section": "Basin Catalog",
+          "verified": true,
+          "fetched_at": "2026-12-12T23:13:05.695Z",
+          "raw_sha256": "188f056ae2302374dfe92212ed2705281e6c6a5a52a31a86815ec8ca85688973",
+          "context_sha256": "178277bf93ab298c51caf274fbefb7b9d4eb07c45462d4bb4058cb99a2fd675e"
+        },
+        {
+          "id": "basin-query-example",
+          "url": "https://developers.cloudflare.com/basin-sql/get-started/",
+          "quote": "Validating data in your bucket and querying it with Basin SQL.",
+          "claim": "The getting started guide validates the data and runs a query.",
+          "applies_to": "The example uses a pipeline and an R2 bucket with Basin Catalog enabled. Check table compatibility before using Basin SQL.",
+          "product": "Basin SQL",
+          "section": "Getting started",
+          "verified": true,
+          "fetched_at": "2026-12-12T23:13:05.661Z",
+          "raw_sha256": "3ea10b0edc1d69e9f1a649bdbc14c48f16e22498fa3ed975ebacedfda457971b",
+          "context_sha256": "5d1e0b621875beadc076fe3472b6ff65fa552019976fc044a4998b480bd5e4e9"
+        },
+        {
+          "id": "vectorize-workers-ai-example",
+          "url": "https://developers.cloudflare.com/vectorize/get-started/embeddings/",
+          "quote": "Vectorize allows you to generate vector embeddings using a machine-learning model, including the models available in Workers AI.",
+          "claim": "The guide uses an embedding model from Workers AI with Vectorize.",
+          "applies_to": "The Vectorize and Workers AI guide. Match the embedding dimensions and distance metric to the chosen model.",
+          "product": "Vectorize",
+          "section": "Vectorize and Workers AI",
+          "verified": true,
+          "fetched_at": "2026-12-12T23:13:05.983Z",
+          "raw_sha256": "8a32aabbcd7c8fdbd026f0f2947745092da7712971e4b9ee37d8820da22fea8a",
+          "context_sha256": "933bebf8035761091c9c5dbb5687df339707cb5df4ea60f4270cb45079f3b79f"
+        },
+        {
+          "id": "gateway-workers-ai-example",
+          "url": "https://developers.cloudflare.com/ai-gateway/usage/providers/workersai/",
+          "quote": "Use AI Gateway as a unified control layer for Workers AI requests, with analytics, logging, caching, security, and prepaid billing.",
+          "claim": "AI Gateway can route Workers AI requests.",
+          "applies_to": "Workers AI through AI Gateway. Check provider configuration and billing separately.",
+          "product": "AI Gateway",
+          "section": "Workers AI",
+          "verified": true,
+          "fetched_at": "2026-12-12T23:13:06.291Z",
+          "raw_sha256": "0778cd5100848199fdb200583b637950f8dc1069e2aef54954962dc26ce1dfff",
+          "context_sha256": "e562bc0b5d252d4ffd05955e45ce0d4922e009ee1ac54dc68c63b2339a942ea0"
+        },
+        {
+          "id": "r2-queues-example",
+          "url": "https://developers.cloudflare.com/r2/buckets/event-notifications/",
+          "quote": "Event notifications send messages to your queue when data in your R2 bucket changes.",
+          "claim": "A bucket notification can enqueue a message when an object changes.",
+          "applies_to": "R2 event notifications to Queues. Check event types and consumer delivery behavior.",
+          "product": "R2",
+          "section": "Event notifications",
+          "verified": true,
+          "fetched_at": "2026-12-12T23:13:06.077Z",
+          "raw_sha256": "4115ebb86d52295978e3c630b365610135aeba0c5579a2e67cd677518f6cf16e",
+          "context_sha256": "a63c0859f2da6f35f0c13acc59cb0df1c99e39b011ec6b89ce2af3a921b8eb65"
+        },
+        {
+          "id": "r2-images-delivery-example",
+          "url": "https://developers.cloudflare.com/images/optimization/binding/",
+          "quote": "Optimize an image stored in Images or R2 by passing the bytes directly, instead of fetching through a public URL.",
+          "claim": "A Worker can supply the bytes of a stored object to the Images binding.",
+          "applies_to": "Read the original from R2 and process its bytes with the Images binding. Check variant and cache policies.",
+          "product": "Images",
+          "section": "Optimize with Workers",
+          "verified": true,
+          "fetched_at": "2026-12-12T23:14:52.501Z",
+          "raw_sha256": "cb844ba83850ad0bd525ec90dbdd2d9ecf3ca88e7d6f63212708b3f9968f9c7f",
+          "context_sha256": "df83f6cea47f636a0f673ce16cf4e9daffe42cd376938e47b20440c2cfa184ef"
+        },
+        {
+          "id": "r2-images-upload-example",
+          "url": "https://developers.cloudflare.com/images/tutorials/optimize-user-uploaded-image/",
+          "quote": "When you store user-uploaded media in R2, you may want to optimize or manipulate images before they are uploaded to your R2 bucket.",
+          "claim": "The tutorial transforms the input before writing it to R2.",
+          "applies_to": "A Worker transforms a user upload before storing the result. Confirm whether the original must also be retained.",
+          "product": "Images",
+          "section": "Transform user-uploaded images before uploading to R2",
+          "verified": true,
+          "fetched_at": "2026-12-12T23:14:52.587Z",
+          "raw_sha256": "99d2d7ac3ea796fab87024a57752c5fff42fb71edfec230c8a54ee9ff498245c",
+          "context_sha256": "f581b53f1dedcc5d18ace2c944317cab3c87e80289674b7b9e310512214a3acf"
+        },
+        {
+          "id": "pages-turnstile-example",
+          "url": "https://developers.cloudflare.com/pages/functions/plugins/turnstile/",
+          "quote": "The Turnstile Pages Plugin validates Cloudflare Turnstile tokens.",
+          "claim": "The Pages plugin handles Turnstile verification.",
+          "applies_to": "The Turnstile plugin for Pages Functions. Check the route, POST body and validation outcome.",
+          "product": "Pages",
+          "section": "Turnstile",
+          "verified": true,
+          "fetched_at": "2026-12-12T23:13:05.836Z",
+          "raw_sha256": "d6503062766c8bedc8b6e84e139a76352a5622a82e80c7aaeb478db578bf2723",
+          "context_sha256": "f2c132b97f2a3b6051b0bb074f0063d1c2ddbbff998b53a3853e1228cef7d7a2"
+        },
+        {
+          "id": "pages-form-handler",
+          "url": "https://developers.cloudflare.com/pages/functions/",
+          "quote": "With Functions, you can introduce application aspects such as authenticating, handling form submissions, or working with middleware.",
+          "claim": "A Pages Function can handle form submissions.",
+          "applies_to": "Functions on an existing Pages site. Check routing and the supported Workers APIs.",
+          "product": "Pages",
+          "section": "Functions",
+          "verified": true,
+          "fetched_at": "2026-12-12T23:13:05.796Z",
+          "raw_sha256": "d19bee57c8f67e8de37a24ac78e9ed9e8c434ccc04b084b864bdd534d3cff018",
+          "context_sha256": "9399025159f004d63510970ebd343ce4d91fb304c706cdc5d299d1c7284c4931"
+        }
+      ]
     }
   ]
 }

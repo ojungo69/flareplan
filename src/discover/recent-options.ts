@@ -166,6 +166,12 @@ function taskMatch(query: string, subjects: string[]) {
   };
 }
 
+/** Apply the same direct wording test to a visible product-page excerpt. */
+export function directRoleMatcher(phrase: string) {
+  const match = taskMatch(phrase, []);
+  return (text: string) => match(text, true)?.direct === true;
+}
+
 function ranker(products: IndexedProduct[], query: string, options: Options) {
   const roles = (options.roles ?? []).map(phrase => taskMatch(phrase, []));
   const searches = [taskMatch(query, options.topics ?? []), ...roles];

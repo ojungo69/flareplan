@@ -10,6 +10,7 @@ const features = [
     [/restore to a point in time/, /version: production/, /30 days .*7 days/]],
   ["r2", "object-event-notifications", "multipart upload notifications", "マルチパートアップロードの完了通知",
     [/CompleteMultipartUpload/, /queue.*notifications/i]],
+  ["pages", "static-site-form-handler", "form handler on Pages", "Pages でフォームを処理", [/handling form submissions/]],
   ["r2", "signed-object-upload", "presigned upload URL", "署名付き URL でアップロード",
     [/directly to R2.*presigned PUT/, /bucket name.*object path/, /reused.*expires/]],
   ["ai-search", "search-for-agents", "search for agents", "AI エージェント向けのサイト内検索",

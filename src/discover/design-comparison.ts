@@ -1,6 +1,6 @@
 import type { adviceEvidence } from "./advice-evidence.ts";
 import { combineRoles, dependencies, supportsRole } from "./role-search.ts";
-import { designExamples, type designs } from "./choices.ts";
+import { examplesFor, type designs } from "./choices.ts";
 
 type Option = ReturnType<typeof designs>[number];
 type Products = Awaited<ReturnType<typeof adviceEvidence>>["products"];
@@ -40,14 +40,26 @@ function complementary(products: Products, required: Set<string>, current: strin
 }
 
 function chooseRoles(products: Products, current: string[], required: Set<string>, limits: { groups: string[][]; ga: boolean }, missing: string[]): Option | undefined {
-  if (!missing.length) return;
-  const roles = limits.groups.length > 1 ? combineRoles(limits.groups, current, products, limits.ga)
+  const existing = !missing.length;
+  if (existing && limits.groups.length < 2) return;
+  const groups = existing ? limits.groups.map(group => group.filter(id => current.includes(id))) : limits.groups;
+  const roles = groups.length > 1 ? combineRoles(groups, current, products, limits.ga)
     : complementary(products, required, current);
-  if (!roles || roles.length < 2) return;
+  if (!roles?.length) return;
   const needed = dependencies(required);
   if (needed.some(r => !supportsRole(products, r.product, r.capability))) return;
   const combined = [...new Set([...roles, ...needed.map(r => r.product)])];
-  if (coverage(combined, products, required).unmapped.length) return;
+  if (combined.length < 2 || coverage(combined, products, required).unmapped.length) return;
+  if (existing) {
+    if (combined.some(id => !current.includes(id))) return;
+    return {
+      id: "existing-roles", products: combined,
+      when: "The existing products serve these roles in the target environment.",
+      benefit: "Keep the current stack if it already covers the work.",
+      tradeoff: "Verify the active integrations, limits, failure handling and costs.",
+      skip_when: "A required capability is missing or a different implementation removes a material constraint.",
+    };
+  }
   return {
     id: "complementary-roles", products: combined,
     when: "These roles correspond to independent requirements and their documented conditions hold.",
@@ -58,19 +70,19 @@ function chooseRoles(products: Products, current: string[], required: Set<string
 }
 
 export function compareDesigns(candidates: Option[], products: Products, current: string[], required: Set<string>,
-  limits: { groups: string[][]; ga: boolean; omit: Set<string>; partial?: boolean; unconfirmed?: string[] }) {
+  limits: { groups: string[][]; ga: boolean; omit: Set<string>; partial?: boolean; unconfirmed?: string[]; suppliedVectors?: boolean }) {
   const baseline = { products: current, ...coverage(current, products, required) };
   const eligible = products.filter(p => !limits.omit.has(p.slug));
   const pair = chooseRoles(eligible, current, required, limits, baseline.unmapped);
   const options = [...candidates];
-  if (pair && !options.some(o => o.id === "existing-authority" || pair.products.every(slug => o.products.includes(slug)))) {
-    if (options[0]?.id === "single-service") options.unshift(pair);
-    else options.push(pair);
+  if (pair && !options.some(o => o.id === "existing-authority" || (pair.products.every(slug => o.products.includes(slug))
+    && (pair.id !== "existing-roles" || o.products.length === pair.products.length)))) {
+    options.push(pair);
   }
   const rows = options.map(option => {
     const selected = products.filter(row => option.products.includes(row.slug));
     const absent = option.products.filter(slug => !selected.some(row => row.slug === slug));
-    const example_fact_ids = designExamples.filter(e => e.products.every(id => option.products.includes(id))).map(e => e.id);
+    const example_fact_ids = examplesFor(option, required, limits.suppliedVectors);
     const slugs = (matches: (p: Product) => boolean) => selected.filter(matches).map(p => p.slug);
     const previews = slugs(preview);
     const diff = option.products.filter(id => !current.includes(id));

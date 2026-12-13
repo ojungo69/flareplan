@@ -33,5 +33,9 @@ an unmutated copy.
 | `changed-product-evidence-counts` | a previously reviewed product capability still counts after the source context changes | `test/discover/project-catalog.test.ts` | killed |
 | `partial-publication-read-as-complete` | a readable publication hides a failed feed or archive page | `test/collect/sources/publication-archives.test.ts` | killed |
 | `mcp-stale-draft-accepted` | a writer can submit a changed MCP draft with the digest of its old contents | `test/mcp/server.test.ts` | killed |
+| `missing-intermediary-counts` | a role is mapped even though its required intermediary is missing from that design | `test/commands/role-comparisons.test.ts` | killed |
+| `unchecked-page-promoted` | a document the reader flagged for review appears in a role comparison | `test/commands/recommend.test.ts` | killed |
+| `listing-treated-as-capability` | a product name match supplies the same support as a documented capability | `test/commands/recommend.test.ts` | killed |
+| `partial-example-applies` | an integration example for two products is attached to a design that uses only one | `test/commands/role-comparisons.test.ts` | killed |
 
-Killed: 23 of 23.
+Killed: 27 of 27.

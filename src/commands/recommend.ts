@@ -13,7 +13,8 @@ import { type ProductIndex, readProductIndex } from "../discover/product-index.t
 import { researchProduct } from "../discover/product-research.ts";
 import { searchProducts } from "../discover/product-search.ts";
 import { profileFields, projectProfile } from "../discover/project-profile.ts";
-import { dependencies, matchingAdditions, researchFocus, roleEvidence, roleSearches } from "../discover/role-search.ts";
+import { compareRoles } from "../discover/role-comparisons.ts";
+import { dependencies, distinctAdditions, matchingAdditions, researchFocus, roleEvidence, roleSearches } from "../discover/role-search.ts";
 import { recentOptions } from "../discover/recent-options.ts";
 import { type Command, type CommandContext, type Flags, runCommand, stateRootFor } from "./context.ts";
 import { citePages, comparisonFetcher, sourceActions } from "./products.ts";
@@ -23,7 +24,7 @@ export const Recommendation = z.strictObject({
   ...profileFields,
   roles: z.array(z.string().trim().min(1).max(120).refine(s => !s.includes(","))).min(1).max(4)
     .refine(a => new Set(a.map(s => s.normalize("NFKC").toLowerCase())).size === a.length).optional()
-    .describe("One to four required jobs. Use short, product-neutral phrases to search listings and announcements separately for each job. Keep optional jobs separate."),
+    .describe("One to four required jobs. Use short product-neutral phrases, preferably in English, to compare combinations and recent alternatives one job at a time. Omit optional jobs."),
   project: z.boolean().optional().describe("Read static project inputs in the server's pinned repository. Requires --advice-repo or --repo."),
   requirement: ReqId.optional().describe("Use a recorded requirement in the pinned project. Requires --advice-repo or --repo."),
   archive: z.boolean().optional().describe("Also search a bounded archive of Blog and Changelog entries. Requires network access."),
@@ -84,7 +85,7 @@ type Request = Awaited<ReturnType<typeof readRequest>>;
 
 function selectCandidates(request: Request, index: ProductIndex, health: ReturnType<typeof indexHealth>) {
   const { current, query, registered } = request;
-  const { terms, roles: duties } = splitGoal(query, request.phrases, request.ga);
+  const { terms, roles: duties } = splitGoal(query, request.phrases, request.ga, current);
   const changed = new Set(health.new_listings);
   const searches = roleSearches(duties, index, current, changed, health.healthy);
   const options = designs(terms, current, registered);
@@ -109,7 +110,7 @@ function selectCandidates(request: Request, index: ProductIndex, health: ReturnT
     || (current.includes(p.id) && p.gaps?.some(c => capabilities.has(c.capability)))).map(p => p.id).filter(allowed);
   const leads = searches.flatMap(s => s.candidates.slice(0, 1));
   const mustShow = unique([...leads, ...roles.keys(), ...required.map(r => r.product).filter(allowed),
-    ...fresh, ...searches.flatMap(s => s.candidates)]);
+    ...fresh, ...searches.flatMap(s => s.candidates), ...searches.flatMap(s => distinctAdditions(s.new_listings, current))]);
   const shortlist = unique([...mustShow, ...matching.filter(id => current.includes(id)), ...top, ...matching, ...inUse])
     .slice(0, Math.max(14, mustShow.length));
   return { options, roles, terms, shortlist, fresh, capabilities, rolesToCheck, searches };
@@ -142,7 +143,7 @@ function followUp(actions: Action[], request: Request, products: Products, missi
   actions.push(makeAction("recommend-review", {
     kind: "review_decision", actor: "either", template: "recommend.verify-fit",
     argv: ["products", "compare", "<candidate IDs>", "--query", "<short workload terms>", "--verify"],
-    options: ["Compare the existing design with a different implementation and relevant recent releases. Verify hard requirements, stage, account entitlements, usage and limits before adoption."],
+    options: ["Compare the existing design with a different implementation and relevant recent releases. Check role gaps and verify every proposed integration, plan, release stage, quota and account entitlement before adoption."],
     doneWhen: "the recommendation cites primary evidence for the required conditions and states what to defer, reject or verify for each remaining alternative",
   }));
 }
@@ -189,8 +190,13 @@ export const recommend: Command = (argv, ctx) => runCommand(ctx, "recommend", ar
   })));
   const research = pages.map(({ slug, i, reading }) => ({ slug, ...citePages(reading, i, untrusted) }));
   const role_searches = roleEvidence(searches, products, research.map(r => r.slug), terms.omit);
-  const alternatives = compareDesigns(options, products, current, capabilities, {
+  const compared = compareDesigns(options, products, current, capabilities, {
+    suppliedVectors: terms.suppliedVectors,
     groups: role_searches.map(s => s.supported_by), ga: terms.ga, omit: terms.omit, partial: profile.project?.partial, unconfirmed: profile.project?.unconfirmed,
+  });
+  const alternatives = compareRoles(compared, role_searches, {
+    leads, healthy: health.healthy, omit: terms.omit, readings: research, requiredCount: capabilities.size,
+    quotes: new Map(untrusted.map(u => [u.source, u.text])), searches,
   });
   // A role-based design might be the only one that combines these products.
   const examples = new Set(alternatives.options.flatMap(o => o.example_fact_ids ?? []));

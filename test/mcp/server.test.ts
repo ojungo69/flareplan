@@ -104,6 +104,15 @@ describe("local MCP stdio", () => {
     expect(recommendation.e.results[0]).toMatchObject({ profile: { workers_plan: "free", project: null } });
     const roles = await call(client, "recommend", { query: "Handle two responsibilities", roles: ["object storage", "image transformation"] });
     expect(roles.e.results[0]).toMatchObject({ role_searches: [{ index: 0 }, { index: 1 }] });
+    const both = await call(client, "recommend", {
+      query: "Compare implementations", roles: ["isolated code execution", "Git repositories"], current_products: ["sandbox", "artifacts"],
+    });
+    expect(both.e.results[0]).toMatchObject({
+      baseline: { mapped_role_indexes: [0, 1], unmapped_role_indexes: [] },
+      role_comparisons: [{
+        reference: "baseline", role_index: 0, keep_products: ["artifacts"], supported_alternatives: ["dynamic-workers"], fit: "not_assessed",
+      }],
+    });
     await refused(client, "flareplan_recommend", { query: "test", roles: ["a,b"] });
     await refused(client, "flareplan_recommend", { query: "test", project: true });
     await refused(client, "flareplan_recommend", { query: "test", repo });
