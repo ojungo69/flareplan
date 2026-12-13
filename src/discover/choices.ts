@@ -1,5 +1,6 @@
 import type { RequirementInput } from "../core/schema/inputs.ts";
 import { loadCatalog } from "./catalog.ts";
+import { dependencies } from "./dependencies.ts";
 import { requestedText } from "./lexicon.ts";
 import { executionSignals, type goalQuery } from "./goal.ts";
 import type { Direction } from "./image-flow.ts";
@@ -38,6 +39,7 @@ export const designExamples = [
   { products: ["r2", "images"], id: "SF-r2-images-delivery-example", design: "image-variants" },
   { products: ["r2", "images"], id: "SF-r2-images-upload-example", design: "image-ingest" },
   { products: ["pages", "turnstile"], id: "SF-pages-turnstile-example", capability: "static-site-form-handler" },
+  { products: ["web-search", "ai-gateway"], id: "SF-search-through-gateway", capability: "public-web-search" },
 ];
 
 export function examplesFor(option: Design, required: Set<string>, suppliedVectors = false) {
@@ -194,6 +196,11 @@ function retrieval({ has, text, suppliedVectors }: Need): Design[] {
   const managed = has("managed-retrieval") || /\brag\b|semantic search|意味検索|セマンティック検索|社内文書/.test(text);
   const custom = has("vector-similarity-search") || (!has("ai-inference") && /custom embedding|own embedding|独自の埋め込み|ベクトル/.test(text));
   const out = [];
+  if (has("public-web-search") || has("web-search-routing")) out.push(design("public-web-results", ["web-search", "ai-gateway"],
+    "The application needs current results from a public web search provider.",
+    "Route a search through AI Gateway and return source links to the caller.",
+    "Check the beta scope, provider terms, query privacy, result quality and billing arrangement.",
+    "Only a private collection or the project's own website should be searched."));
   if (has("search-for-agents")) out.push(design("discoverable-search", ["ai-search"],
     "External agents need a discoverable entry point for a public website.",
     "Evaluate Search for Agents on the zone before building and maintaining a custom endpoint.",
@@ -240,12 +247,23 @@ function delivery({ has, text, current, imageFlow }: Need): Design[] {
     if (imageFlow.undecided || imageFlow.directions.length !== 1) out.push(imageDesign());
     for (const step of imageFlow.directions) out.push(imageDesign(step));
   }
-  if (storage && !image && !has("object-lifecycle") && !has("video-streaming") && !has("object-event-notifications") && !has("signed-object-upload")) out.push(design("store-originals", ["r2"],
+  const specific = ["object-lifecycle", "video-streaming", "object-event-notifications", "signed-object-upload", "signed-object-download"].some(has);
+  if (storage && !image && !specific) out.push(design("store-originals", ["r2"],
     "The workload stores and retrieves objects.", "Keep original files without a separate processing service.",
     "Check operation volume, consistency scope, retention and access policy.", "The hard requirement is transcoding or adaptive playback."));
   if (has("video-streaming")) out.push(design("playback", ["stream"],
     "Delivery requires managed video processing and playback.", "Evaluate Stream for ingest and delivery together.",
     "Check live and stored minutes, access control and encoding constraints.", "Only archival storage is required."));
+  if (has("signed-object-download")) out.push(design("direct-download", ["r2"],
+    "An application can authorize each download and sign a GET for one private object.",
+    "Give the caller temporary access without proxying the file through the application.",
+    "Limit the expiry window. Anyone who obtains the URL can reuse it until expiry.",
+    "The link must work on a custom domain, be bound to one user or support only one use."));
+  return out;
+}
+
+function visitors({ has, text }: Need): Design[] {
+  const out = [];
   const bot = has("form-bot-check") || /form spam|フォームスパム/.test(text);
   if (bot && has("static-site-form-handler")) out.push(design("pages-form-check", ["pages", "turnstile"],
     "An existing Pages project should handle form submissions in the same deployment.",
@@ -265,8 +283,32 @@ function delivery({ has, text, current, imageFlow }: Need): Design[] {
   return out;
 }
 
+function connectivity({ has }: Need): Design[] {
+  const out = [];
+  if (has("custom-tcp-proxy")) out.push(design("custom-tcp-origin", ["spectrum"],
+    "An existing IP or DNS origin must serve a custom TCP protocol to public clients.",
+    "Evaluate a managed transport proxy while preserving the application's protocol.",
+    "Verify the origin type, protocol and both Enterprise and Spectrum access.",
+    "The service uses HTTP, needs a Worker origin or lacks the required subscription."));
+  if (has("public-http-tunnel")) {
+    const identity = has("identity-aware-access");
+    const products = identity ? ["tunnel", "cloudflare-one/access-controls/policies"] : ["tunnel"];
+    out.push(design(identity ? "restricted-hostname" : "published-hostname", products,
+      "A local HTTP application needs a published hostname and can run an outbound connector.",
+      identity ? "Compare a published application route with a separate identity policy." : "Keep the application at the origin and use a public hostname route.",
+      "Confirm the permitted audience, hostname, origin protocol and availability of the connector.",
+      "The connector cannot be operated or the service should remain private without public routing."));
+  }
+  return out;
+}
+
 function edge({ has }: Need): Design[] {
   const out = [];
+  if (has("browser-automation")) out.push(design("browser-control", ["browser-run"],
+    "An authorized browser session needs several scripted interactions.",
+    "Control a remote browser through a supported automation interface.",
+    "Check the client version, session lifetime, limits and browser time.",
+    "One stateless export or an existing browser test runner is sufficient."));
   if (has("origin-failover")) out.push(design("healthy-origins", ["load-balancing"],
     "Two or more origins can serve the same traffic and a health check can distinguish failure.",
     "Use monitored pools for failover and keep the application independent of manual DNS edits.",
@@ -291,18 +333,18 @@ function edge({ has }: Need): Design[] {
 }
 
 export function designs(terms: ReturnType<typeof goalQuery>, current: string[], req?: RequirementInput) {
-  const capabilities = new Set([...terms.capabilities, ...req?.capabilities ?? []]);
+  const capabilities = new Set([...terms.capabilities, ...req?.capabilities ?? []]).difference(terms.blocked);
   const text = requestedText(terms.phrase).t;
   const need = {
     text, current, imageFlow: terms.imageFlow, suppliedVectors: terms.suppliedVectors, shell: terms.shell, omit: terms.omit, semantics: req?.semantics,
     external: terms.external, overlaps: terms.overlaps, has: (cap: string) => capabilities.has(cap),
   };
-  const candidates = [coordination, execution, storage, processing, retrieval, delivery, edge].flatMap(select => select(need))
+  const candidates = [coordination, execution, storage, processing, retrieval, delivery, visitors, connectivity, edge].flatMap(select => select(need))
     .filter(option => !option.products.some(slug => terms.omit.has(slug)));
   // Preserve a single-service alternative when a capability is mapped but no composition rule fires.
   for (const p of loadCatalog().products) {
     if (candidates.length || terms.omit.has(p.id)) continue;
-    if (p.id === "r2" && terms.omit.has("queues") && need.has("object-event-notifications")) continue;
+    if (dependencies(capabilities).some(d => terms.omit.has(d.product) && p.capabilities.some(c => c.capability === d.feature))) continue;
     if (!p.capabilities.some(c => capabilities.has(c.capability))) continue;
     candidates.push(design("single-service", [p.id], "The documented conditions for the requested capability apply.",
       "Evaluate the service alone before adding dependencies.", "Check the cited conditions and the project's limits.", "A hard requirement remains uncovered."));

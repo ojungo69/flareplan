@@ -383,6 +383,23 @@ it("keeps an explicitly recorded capability even if its wording suggests an alte
   expect(result).toMatchObject({ baseline: { unmapped: expect.arrayContaining(["scheduled-execution"]) } });
 });
 
+it.each(["Check request paths.", "Do not search the public web."])(
+  "checks both ends of a declared web search route even with minimal prose in %s", async statement => {
+    const reqs = join(dir, ".flareplan", "inputs", "requirements");
+    await mkdir(reqs, { recursive: true });
+    await writeFile(join(reqs, "route.yaml"), JSON.stringify({
+      key: "route", title: "Review request paths", statement, capabilities: ["web-search-routing"], priority: "must", semantics: {},
+    }));
+    const { env, result } = await run(["--requirement", "REQ-route", "--offline", "--ga-only", "--current", "ai-gateway"]);
+    expect(env.errors).toEqual([]);
+    expect(result).toMatchObject({ declared_capabilities: ["web-search-routing"], baseline: { unmapped: ["web-search-routing"] } });
+    if (statement.startsWith("Do not")) {
+      expect(result.options).toEqual([]);
+    } else {
+      expect(result.options[0]).toMatchObject({ products: ["web-search", "ai-gateway"], stage_conflicts: ["web-search"] });
+    }
+  });
+
 it("holds onto a stored requirement's capability even when no phrase restates it", async () => {
   const reqs = join(dir, ".flareplan", "inputs", "requirements");
   await mkdir(reqs, { recursive: true });
@@ -394,6 +411,25 @@ it("holds onto a stored requirement's capability even when no phrase restates it
   expect(env.errors).toEqual([]);
   expect(result).toMatchObject({ role_comparisons: [{ reference: "baseline", keep_products: ["r2"] }] });
 });
+
+it.each([
+  ["No browser automation. Take a screenshot.", "browser-run", "browser-automation", "browser-page-export", "browser-control"],
+  ["Do not store recorded video. Stream live video.", "stream", "video-storage", "video-streaming", "single-service"],
+  ["Do not issue short-lived S3-compatible download links. Use a presigned PUT.", "r2", "signed-object-download", "signed-object-upload", "direct-download"],
+])("keeps a refused capability unresolved when the stored requirement still declares it: %s",
+  async (statement, service, refused, allowed, design) => {
+    const reqs = join(dir, ".flareplan", "inputs", "requirements");
+    await mkdir(reqs, { recursive: true });
+    await writeFile(join(reqs, "contradiction.yaml"), JSON.stringify({
+      key: "contradiction", title: "Existing products", statement, capabilities: [refused, allowed], priority: "must", semantics: {},
+    }));
+    const { result, env } = await run(["--requirement", "REQ-contradiction", "--current", service, "--offline"]);
+    expect(env.errors).toEqual([]);
+    expect(result).toMatchObject({ declared_capabilities: [refused, allowed], baseline: { unmapped: [refused] } });
+    expect(result.options.map(o => o.id)).not.toContain(design);
+    expect(result.options).toEqual(expect.arrayContaining([expect.objectContaining({ products: [service], unmapped: [refused], purchases: [] })]));
+    expect(env.actions.some(a => a.why.template === "recommend.confirm-declared-scope")).toBe(true);
+  });
 
 it("exposes incomplete configuration and refuses to infer deployment from just one environment", async () => {
   await writeFile(join(dir, "wrangler.json"), JSON.stringify({ name: "worker", main: "index.js",

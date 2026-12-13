@@ -67,16 +67,23 @@ const coversAnyRole = (path: Reference) => path.mapped_role_indexes.length > 0;
 
 // Order by joint coverage only. No implication about unverified constraints or deployment readiness.
 type Option = Alternatives["options"][number] & { unmapped_role_indexes?: number[] };
-function prioritize(row: Option) {
+function readyForComparison(row: Option) {
   return !row.unmapped.length && !row.unmapped_role_indexes?.length &&
-    !row.plan_changes.length && !row.purchases.length && !row.stage_conflicts.length;
+    !row.plan_changes.length && !row.stage_conflicts.length;
 }
 
 function ordered<T extends Option>(options: T[], multiple: boolean) {
   if (!multiple || options.some(o => o.id === "existing-authority")) return options;
   const pendingTiming = options.some(o => o.id === "image-processing");
-  const first = (row: T) => prioritize(row) && !(pendingTiming && (row.id === "image-ingest" || row.id === "image-variants"));
-  return options.toSorted((a, b) => Number(first(b)) - Number(first(a)));
+  const eligible = (row: T) => readyForComparison(row) && !(pendingTiming && (row.id === "image-ingest" || row.id === "image-variants"));
+  const first = (row: T) => eligible(row) && !row.purchases.length;
+  if (options.some(first)) return options.toSorted((a, b) => Number(first(b)) - Number(first(a)));
+  // A partial design can already require the same purchase as its complete extension.
+  const head = options[0];
+  if (!head?.purchases.length || eligible(head)) return options;
+  const extension = options.find(row => eligible(row) && head.products.every(id => row.products.includes(id)) &&
+    row.purchases.every(id => head.purchases.includes(id)));
+  return extension ? [extension, ...options.filter(row => row !== extension)] : options;
 }
 
 function referenceFor(baseline: Reference, options: Reference[]) {
@@ -112,7 +119,7 @@ function excluded(terms: Context["searches"][number]["terms"]) {
 }
 
 export function canInvestigate(terms: Context["searches"][number]["terms"]) {
-  return !terms.declinedEmbedding && !terms.declinedModel && !excluded(terms);
+  return !terms.declinedEmbedding && !terms.declinedModel && !terms.declinedFeature && !excluded(terms);
 }
 
 function documents(role: Roles[number], context: Context, known: string[]) {

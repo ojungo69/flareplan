@@ -115,7 +115,7 @@ flareplan products search --query "control plane" --archive --json
 
 公式ブログや Changelog の日付付き記事は、Cloudflare がいつ何を発表したかの一次資料になります。製品の制限やプロジェクトで使えるかどうかは、その条件に合う根拠で確かめます。
 
-2026年12月12日（UTC）の点検では、文書149項目と販売68項目を合わせた**217の掲載ID**のうち、213件から直接引用でき、4件は関連資料のみでした。全217件に日英の検索語を用意しています。機能と根拠を結び付けた同梱カタログは**31製品・45機能**です。契約条件は別途**29製品**を整理し、公式の連携例11件を含めて105ページの引用161件を照合しました。それ以外も、プロジェクトで引用を登録し、人が確認した `project-*` の機能に結び付けられます。[調査結果](docs/eval/product-coverage.md)・[公式情報の取得状況](https://github.com/ojungo69/flareplan/actions/workflows/product-index.yml)
+2026年12月13日（UTC）の点検では、文書149項目と販売68項目を合わせた**217の掲載ID**のうち、213件から直接引用でき、4件は関連資料のみでした。全217件に日英の検索語を用意しています。機能と根拠を結び付けた同梱カタログは**34製品・52機能**です。契約条件は別途**33製品**を整理し、公式の連携例12件を含めて113ページの引用177件を照合しました。それ以外も、プロジェクトで引用を登録し、人が確認した `project-*` の機能に結び付けられます。[調査結果](docs/eval/product-coverage.md)・[公式情報の取得状況](https://github.com/ojungo69/flareplan/actions/workflows/product-index.yml)
 
 ## 公式ツールとどう使い分けるか
 
@@ -333,7 +333,7 @@ flareplan report --format html > report.html             # JavaScript の無い 
 | 実在のプロジェクトとアカウント（読み取りだけ） | 予想した 3 つの指摘のうち 2 つ。アカウントの照合は正しく unknown のまま | `docs/eval/dogfood-sync-hub.md` |
 | 公式スキル・Docs MCP・公開 CLI 検索と、開発中の FlarePlan を追加した場合の比較 | 主製品の選択は両方とも12件中12件一致。説明の差は保持上限の記載1件で、公式ツールに対する優位性は未確認 | [比較結果](docs/eval/service-selection.md) |
 | v0.5 系で別の16件を使って比較 | 必須製品が一案にそろったのは、原文のみで4件、短い役割を添えると11件 | [候補選定の結果](docs/eval/service-selection.md#can-the-tool-surface-the-right-combination) |
-| v0.6.0 の公開32問を使った回帰試験 | 先頭案に想定製品がそろったのは原文だけで24件、短い役割を添えると29件。別件で定番製品の事例が多いと追記しても同じ29件を維持。想定外の製品の追加も別に集計 | [定番製品の影響を検査](docs/eval/service-selection.md#does-familiar-background-change-the-result) |
+| 12月13日の公開32問を使った回帰試験 | 原文だけでも短い役割を添えても、先頭案に想定製品がそろったのは31件。別件で定番製品の事例が多いと追記しても同じ31件を維持。開発に使った既知の例で、初見の依頼の正答率は未測定です | [定番製品の影響を検査](docs/eval/service-selection.md#does-familiar-background-change-the-result) |
 | 公式スキル、Docs MCP、チェックリストなどに当時の FlarePlan を追加した単発レビューの比較 | 6件とも同点。複数回の作業にまたがる再検証は評価の対象外 | [結果](https://github.com/ojungo69/flareplan/blob/main/docs/eval/bc-comparison.md)・[手順](https://github.com/ojungo69/flareplan/blob/main/docs/eval/bc-protocol.md) |
 
 ## 限界

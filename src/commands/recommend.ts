@@ -108,11 +108,12 @@ function selectCandidates(request: Request, index: ProductIndex, health: ReturnT
   // Compare additions against the entire inventory before limiting the result for the agent.
   const fresh = ranked.filter(p => changed.has(p.slug)).slice(0, 3).map(p => p.slug);
   const inUse = ranked.filter(p => current.includes(p.slug)).slice(0, 3).map(p => p.slug);
-  const required = dependencies(capabilities);
+  const allowedCapabilities = capabilities.difference(terms.blocked);
+  const required = dependencies(allowedCapabilities);
   const comparison = [...terms.comparison].filter(cap => !capabilities.has(cap));
-  const rolesToCheck = new Set([...capabilities, ...comparison, ...required.map(r => r.capability)]);
+  const rolesToCheck = new Set([...allowedCapabilities, ...comparison, ...required.map(r => r.capability)]).difference(terms.blocked);
   const alternatives = loadCatalog().products.filter(p => p.capabilities.some(c => comparison.includes(c.capability))).map(p => p.id).filter(allowed);
-  const matching = loadCatalog().products.filter(p => p.capabilities.some(c => capabilities.has(c.capability))
+  const matching = loadCatalog().products.filter(p => p.capabilities.some(c => allowedCapabilities.has(c.capability))
     || (current.includes(p.id) && p.gaps?.some(c => capabilities.has(c.capability)))).map(p => p.id).filter(allowed);
   const leads = searches.flatMap(s => s.candidates.slice(0, 1));
   const mustShow = unique([...leads, ...roles.keys(), ...required.map(r => r.product).filter(allowed), ...alternatives,
@@ -136,7 +137,13 @@ function resolveFormAssignments(inQuery: boolean, searches: ReturnType<typeof ro
 
 type Products = Awaited<ReturnType<typeof adviceEvidence>>["products"];
 
-function followUp(actions: Action[], request: Request, products: Products, missing: string[]) {
+function followUp(actions: Action[], request: Request, products: Products, missing: string[], blocked: ReadonlySet<string>) {
+  if (request.registered?.capabilities.some(c => blocked.has(c))) actions.push(makeAction("recommend-declared-scope", {
+    kind: "ask_user", actor: "user", template: "recommend.confirm-declared-scope",
+    argv: ["help", "req"],
+    options: ["Confirm which operations the requirement allows. Update its wording or the declared capabilities and compare again."],
+    doneWhen: "the saved capabilities agree with the confirmed scope or the decision records why the disputed operation remains unresolved",
+  }));
   const project = request.profile.project;
   if (project?.capabilities_source === "guessed") actions.push(makeAction("recommend-capabilities", {
     kind: "fill_requirement", actor: "agent", template: "recommend.confirm-capabilities",
@@ -250,7 +257,7 @@ export const recommend: Command = (argv, ctx) => runCommand(ctx, "recommend", ar
     doneWhen: "each requested role has primary evidence for at least one option or a documented reason to continue outside the current index",
   }));
   const formAssignments = resolveFormAssignments(terms.formConflict, searches, actions);
-  followUp(actions, request, products, unresolved);
+  followUp(actions, request, products, unresolved, terms.blocked);
   const result = {
     profile, excluded_signals: terms.excluded, ga_requested: terms.ga, basis: offline ? "snapshot" : "online", checked_at: offline ? null : now,
     declared_capabilities: request.registered?.capabilities ?? [], inferred_capabilities: [...terms.capabilities],

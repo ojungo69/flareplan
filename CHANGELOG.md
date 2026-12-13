@@ -8,6 +8,12 @@ All notable changes to FlarePlan are recorded here. The format follows
 
 ### Added
 
+- Compare Web Search API through AI Gateway with retrieval from an existing collection. Keep public
+  search, model routing, browser automation and one-page exports separate.
+- Distinguish a public HTTP application behind NAT from a custom TCP proxy. For Spectrum, show the
+  Enterprise and add-on conditions specific to an IP or DNS origin.
+- Check presigned R2 downloads separately from uploads. Show the hostname and URL reuse constraints.
+- Include the evidence for each mandatory integration in discovery and review packets.
 - Follow a new Cloudflare announcement into a comparison. `emerging.investigations` connects each
   matching job to product pages, supporting components and conditions worth checking.
 - Use the official Changelog tags and visible Blog links to distinguish similarly named services.
@@ -20,8 +26,18 @@ All notable changes to FlarePlan are recorded here. The format follows
 
 ### Changed
 
+- The reviewed catalog now has 34 products, 52 capabilities and plan conditions for 33 products.
+  A private preview or a provider billing requirement can leave access unverified.
+- Check the required components even when an agent proposes an alternative in a short role phrase.
+  When a partial option and its complete extension need the same purchase, show the complete option
+  first if it adds no plan change or stage conflict.
 - Show up to four articles from one source when independent jobs would otherwise lose a direct
   match. Report the publication days covered by the sample separately from the retrieval time.
+
+### Fixed
+
+- `evidence.integrity` version 20 reports missing support for required integrations in a selected
+  proposal. Reviewer judgments cannot rely on a retired fact or one set aside during source review.
 
 ## [0.6.0] - 2026-12-13
 

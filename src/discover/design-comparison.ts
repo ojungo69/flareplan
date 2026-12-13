@@ -103,9 +103,8 @@ function chooseRoles(products: Products, current: string[], required: Set<string
 
 export function compareDesigns(candidates: Option[], products: Products, current: string[], required: Set<string>,
   limits: { groups: string[][]; ga: boolean; omit: Set<string>; partial?: boolean; unconfirmed?: string[]; suppliedVectors?: boolean }) {
-  const currentClaims = limits.omit.has("kv") ? products.filter(p => p.slug !== "kv") : products;
-  const baseline = { products: current, ...coverage(current, currentClaims, required) };
   const eligible = products.filter(p => !limits.omit.has(p.slug));
+  const baseline = { products: current, ...coverage(current, eligible, required) };
   const pair = chooseRoles(eligible, current, required, limits, baseline.unmapped, candidates);
   const options = [...candidates];
   if (pair && !options.some(o => o.id === "existing-authority" || (pair.products.every(slug => o.products.includes(slug))
@@ -126,7 +125,7 @@ export function compareDesigns(candidates: Option[], products: Products, current
       added: diff.filter(id => !check_existing.includes(id)), check_existing,
       added_basis: limits.partial ? "incomplete_project" : "reported_products",
       plan_changes: slugs(p => p.access.state === "plan_change"),
-      purchases: slugs(p => p.access.state === "additional_purchase"),
+      purchases: slugs(p => p.access.state === "additional_purchase" || p.access.requires_add_on === true),
       access_unresolved: [...slugs(p => p.access.state === "plan_needed" || p.access.state === "unverified"), ...absent],
       previews, stage_unresolved: [...slugs(p => !knownStage(p)), ...absent], stage_conflicts: limits.ga ? previews : [], fit: "not_assessed",
     };

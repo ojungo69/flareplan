@@ -8,7 +8,8 @@ import { cleanOrphanPublishLink, readOrNull, safePath, type StateRoot } from "..
 import type { Action } from "../core/schema/actions.ts";
 import type { DiscoverResult, Model } from "../core/schema/model.ts";
 import { readYaml } from "../core/schema/parse.ts";
-import { discover, guessCapabilities } from "../discover/discover.ts";
+import { discover } from "../discover/discover.ts";
+import { goalQuery } from "../discover/goal.ts";
 import { ensureInitialized } from "./init.ts";
 import { fileExists, MAX_PROPOSAL_BYTES, proposalFile, readBase, writeScaffoldLocked } from "./proposal.ts";
 import { capabilitiesSource, openQuestions, readInputOrNull, requirementFile, withEditLock, writeGuess, writeInput } from "./requirements.ts";
@@ -64,7 +65,7 @@ async function draftRequirement(root: StateRoot, statement: string): Promise<{ k
     const existing = await readInputOrNull(root, rel);
     if (existing === null) {
       if (await fileExists(await safePath(root.root, proposalFile(key)))) continue;
-      const capabilities = [...new Set(guessCapabilities(statement).map((g) => g.capability))];
+      const capabilities = [...goalQuery(statement).capabilities];
       const draft = { key, title: titleOf(statement), statement, priority: "must", capabilities, semantics: {} };
       // The drafts first: a requirement file without them would read as declared.
       await writeGuess(root, key, "capabilities", capabilities);

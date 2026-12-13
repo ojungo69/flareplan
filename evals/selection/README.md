@@ -87,3 +87,12 @@ measure how often a live model would adopt a less familiar product.
 the declared stack and the accepted product IDs. It includes cases with a missing target. The check
 runs after selection. It flags items for inspection, including prerequisites and differences in ID
 granularity. A missing design has no additions and still misses the coverage check.
+
+## Workload cases
+
+`pnpm exec vitest run test/discover/workload-evidence.test.ts` exercises the offline recommendation
+path and synthetic source failures. Each [row](workload-cases.json) lists an ID, a request, short roles,
+the required products, products to avoid and an optional zone plan. Each request runs twice using
+Workers Paid, once with roles and once without. A hit requires all target IDs in the first option.
+The test checks explicitly excluded products separately. It also checks that every supplied role in
+these examples maps to a job. Every option still leaves fit unassessed.
