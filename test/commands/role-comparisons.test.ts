@@ -377,6 +377,9 @@ it.each([
   "Never load JavaScript at runtime. Wait for approval and resume.",
   "Do not use Dynamic Workers. Run a fixed workflow.",
   "実行時にコードを読み込まない。承認後にワークフローを再開する。",
+  "実行時にコードを読み込むことはしません。承認後にワークフローを再開する。",
+  "実行時にコードを読み込む予定はありません。承認後にワークフローを再開する。",
+  "ソースコードを実行時に読み込むことはない。ワークフローを再開する。",
   "コードを実行時に読み込みません。ワークフローを再開する。",
   "バーコードを実行時に読み込み、承認後に処理を再開する。",
   "QRコードを実行時に読み込み、ワークフローを再開する。",
@@ -393,6 +396,23 @@ it("keeps the runtime exclusion across an inconsistent role", async () => {
   const data = await check("workers at runtime,durable workflow", "Do not load code at runtime. Run a fixed workflow.");
   expect(data.options.some(o => o.products.includes("dynamic-workers"))).toBe(false);
   expect(data.facts.some(f => f.id === "SF-dynamic-workflows-example")).toBe(false);
+});
+
+it.each([
+  "Load JavaScript at runtime for a separate job.",
+  "Independently load code at runtime.",
+  "別のジョブとして JavaScript を実行時に読み込む。",
+])("keeps a clearly independent execution job in the original request for %s", async goal => {
+  const result = await check("isolated shell execution", goal, "--workers-plan", "paid");
+  expect(result.options[0]).toMatchObject({
+    products: expect.arrayContaining(["sandbox", "dynamic-workers"]), unmapped: [], mapped_role_indexes: [0], fit: "not_assessed",
+  });
+  expect(result).toMatchObject({ role_searches: [{ supported_by: ["sandbox"] }] });
+});
+
+it("does not lend independence from a separate storage job to execution", async () => {
+  const data = await check("isolated shell execution", "Run JavaScript loaded at runtime. A separate job stores records.");
+  expect(data.options.some(o => o.products.includes("dynamic-workers"))).toBe(false);
 });
 
 it.each([
@@ -456,6 +476,64 @@ it("a role cannot undo an explicit timing exclusion", async () => {
   expect(data.options.some(o => o.id === "image-ingest")).toBe(false);
   expect(data.facts.some(f => f.id === "SF-r2-images-upload-example")).toBe(false);
   expect(data.options.find(o => o.id === "image-variants")).toMatchObject({ unmapped_role_indexes: [1] });
+});
+
+it.each([
+  "Do not transform images. Store original images.",
+  "Store original photos without transforming them.",
+  "No image transformations. Store originals.",
+  "画像を変換しません。元画像を保存する。",
+  "Do not resize images before upload. Do not resize images on delivery. Store the original.",
+])("does not let short roles undo a prohibition on transforming images in %s", async query => {
+  const data = await check("image transformation,object storage", query, "--current", "r2");
+  expect(data.options.some(o => o.products.includes("images"))).toBe(false);
+  expect(data.options.some(o => o.products.includes("r2"))).toBe(true);
+  expect(data.facts.some(f => f.id.startsWith("SF-r2-images-"))).toBe(false);
+});
+
+it.each([
+  "Resize images before upload and keep stored originals in R2.",
+  "Resize original images before upload.",
+  "Resize original images and save only the resized copy in R2.",
+  "Resize images from originals before upload.",
+  "画像をリサイズしてから保存する。保存済みの原本も維持する。",
+  "画像をアップロード前にリサイズし、保存済みの原本を残す。",
+  "保存済みの原本を残し、画像をリサイズしてから保存する。",
+])("does not turn retention of an original into a second delivery job for %s", async query => {
+  const result = await check("object storage,image transformation", query, "--current", "r2");
+  expect(result.options[0]?.id).toBe("image-ingest");
+  expect(result.facts.some(f => f.id === "SF-r2-images-delivery-example")).toBe(false);
+});
+
+it.each([
+  "Resize images from stored originals.",
+  "Resize images from originals in the bucket.",
+  "保存済みの原本をリサイズして配信する。",
+])("retains the use of an original as the actual source in %s", async query => {
+  const result = await check("object storage,image transformation", query, "--current", "r2");
+  expect(result.options[0]?.id).toBe("image-variants");
+  expect(result.facts.some(f => f.id === "SF-r2-images-upload-example")).toBe(false);
+});
+
+it.each([
+  "Resize images and store them in R2. Do not resize images before upload.",
+  "Resize images and store them in R2. Do not resize images on demand.",
+])("keeps timing open without proposing the forbidden direction for %s", async goal => {
+  const data = await check("", goal, "--current", "r2");
+  expect(data.options[0]?.id).toBe("image-processing");
+  expect(data.options[0]).not.toHaveProperty("example_fact_ids");
+  expect(JSON.stringify(data.options[0])).not.toMatch(/during upload|before storage|on demand|on delivery/);
+});
+
+it.each([
+  "Store original images and resize them at a time to be determined. Separately process other images.",
+  "原本は保存します。画像をリサイズする時期は未定です。別の画像も処理します。",
+])("does not assign another job's explicit timing to an undecided main request in %s", async query => {
+  const data = await check("object storage,resize images before upload", query, "--current", "r2");
+  expect(data.options[0]).toMatchObject({ id: "image-processing", unmapped_role_indexes: [1] });
+  expect(data.options[0]).not.toHaveProperty("example_fact_ids");
+  expect(data.options.find(o => o.id === "image-ingest")).toMatchObject({ example_fact_ids: ["SF-r2-images-upload-example"] });
+  expect(data.facts.some(f => f.id === "SF-r2-images-delivery-example")).toBe(false);
 });
 
 it.each([

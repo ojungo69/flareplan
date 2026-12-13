@@ -2,6 +2,7 @@ import type { RequirementInput } from "../core/schema/inputs.ts";
 import { loadCatalog } from "./catalog.ts";
 import { requestedText } from "./lexicon.ts";
 import { executionSignals, type goalQuery } from "./goal.ts";
+import type { Direction } from "./image-flow.ts";
 
 interface Design {
   id: string;
@@ -214,11 +215,11 @@ function retrieval({ has, text, suppliedVectors }: Need): Design[] {
   return out;
 }
 
-function imageDesign(flow: Need["imageFlow"]): Design {
-  if (!flow || flow === "mixed") return design("image-processing", ["r2", "images"],
+function imageDesign(flow?: Direction): Design {
+  if (!flow) return design("image-processing", ["r2", "images"],
     "The workload needs both object storage and image processing.",
-    "Compare transforming once during upload with creating variants from a stored original on demand.",
-    "Confirm when to transform and whether originals must be retained before choosing the integration.",
+    "Store files in R2 and apply the required image operations at a permitted point in the application.",
+    "Confirm the timing and whether originals must be retained before choosing the integration.",
     "An existing processing step already produces the required variants.");
   if (flow === "upload") return design("image-ingest", ["r2", "images"],
     "The upload handler should transform an incoming image before storing the result in R2.",
@@ -235,8 +236,8 @@ function delivery({ has, text, current, imageFlow }: Need): Design[] {
   const storage = has("object-storage") || /store original (?:images|files)|image storage|画像を.{0,8}保存したい/.test(text);
   const out = [];
   if (image && (storage || current.includes("r2"))) {
-    out.push(imageDesign(imageFlow));
-    if (imageFlow === "mixed") out.push(imageDesign("upload"), imageDesign("delivery"));
+    if (imageFlow.undecided || imageFlow.directions.length !== 1) out.push(imageDesign());
+    for (const step of imageFlow.directions) out.push(imageDesign(step));
   }
   if (storage && !image && !has("object-lifecycle") && !has("video-streaming") && !has("object-event-notifications") && !has("signed-object-upload")) out.push(design("store-originals", ["r2"],
     "The workload stores and retrieves objects.", "Keep original files without a separate processing service.",

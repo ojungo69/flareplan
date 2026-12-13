@@ -11,7 +11,8 @@ const loadedAtRuntime = new RegExp(String.raw`\b${runtime}\b`);
 const program = String.raw`(?:javascript|typescript|スクリプト|ソースコード|(?:^|(?<=[\s。、にのをがでは]))コード)`;
 const runtimeJa = `(?:${program} ?を実行時に|実行時に ?${program} ?を)読み込`;
 const loadedProgram = new RegExp(runtimeJa);
-const declinedRuntime = new RegExp(runtimeJa + "(?:まない|まず|みません|む必要(?:は|が)?(?:ない|ありません))", "g");
+const declineNoun = "む(?:こと|予定|計画|つもり|方針|必要)[はがも]?(?:しない|しません|ない|ありません|ございません)";
+const declinedRuntime = new RegExp(runtimeJa + "(?:まない(?!といけ)|まず|みません|" + declineNoun + ")", "g");
 const signals = [
   ["runtime-worker-loading", runtime + "|dynamic workers?|dynamic worker loading", "動的な ?worker|コードの実行時読み込み"],
   ["queue", "queues?|queuing", "キュー|非同期キュー"],
@@ -266,10 +267,16 @@ function executionLimits(goal: ReturnType<typeof goalQuery>, roles: ReturnType<t
   const parts = [goal, ...roles];
   const omit = new Set(parts.flatMap(p => [...p.omit]));
   const shell = new Set([...omit, "dynamic-workers", "product:dynamic-workers"]);
-  const separate = roles.some(r => r.shell) && roles.some(r => !r.shell &&
-    (r.capabilities.has("runtime-worker-loading") || r.capabilities.has("isolated-code-execution")));
+  const separate = roles.some(r => r.shell) && (independentCode(goal.phrase) || roles.some(r => !r.shell &&
+    (r.capabilities.has("runtime-worker-loading") || r.capabilities.has("isolated-code-execution"))));
   const restrictAll = parts.some(p => p.shell) && !separate && !parts.some(p => p.excluded.includes("shell"));
   return { combined: restrictAll ? shell : omit, role: (needsShell: boolean) => restrictAll || needsShell ? shell : omit };
+}
+
+function independentCode(text: string) {
+  return text.split(/[.!?。！？]/).some(sentence =>
+    /independently|(?:separate|independent) (?:job|task|process)|別の(?:ジョブ|処理|タスク)|独立し[たて]/.test(sentence) &&
+    (loadedAtRuntime.test(sentence) || loadedProgram.test(sentence)) && !shellCommand(sentence));
 }
 
 /** Carry constraints across roles, but never combine isolated words into a new requirement. */
@@ -295,13 +302,14 @@ export function splitGoal(query: string, phrases: string[], ga?: boolean, curren
     overlaps: parts.some(p => p.overlaps),
   };
   const capabilities = new Set(parts.flatMap(p => [...p.capabilities]));
+  const excludeImages = (omit: Set<string>) => new Set([...omit, "images", "product:images"]);
   return {
-    terms: { ...goal, ...shared, capabilities, omit: limits.combined, imageFlow: images.combined },
+    terms: { ...goal, ...shared, capabilities, omit: images.prohibited ? excludeImages(limits.combined) : limits.combined, imageFlow: images.combined },
     roles: roles.map(role => {
       const flow = images.role(role.imageFlow);
       const omit = limits.role(role.shell);
-      const denied = role.imageFlow && !flow;
-      return { ...role, ...shared, omit: denied ? new Set([...omit, "images", "product:images"]) : omit, imageFlow: flow };
+      const denied = images.prohibited || (role.imageFlow.directions.length > 0 && !flow.directions.length);
+      return { ...role, ...shared, omit: denied ? excludeImages(omit) : omit, imageFlow: flow };
     }),
   };
 }

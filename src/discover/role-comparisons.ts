@@ -24,11 +24,12 @@ interface Context {
 
 function appliesToJob(option: string | undefined, role: Roles[number], searches: Context["searches"]) {
   if (!role.inferred_capabilities.includes("image-transformation")) return true;
-  const flow = searches[role.index]!.terms.imageFlow;
-  if (!flow) return true;
-  if (option === "image-ingest") return flow === "upload";
-  if (option === "image-variants") return flow === "delivery";
-  return option !== "image-processing";
+  const { directions, undecided } = searches[role.index]!.terms.imageFlow;
+  if (!directions.length && !undecided) return true;
+  const step = !undecided && directions.length === 1 ? directions[0] : undefined;
+  if (option === "image-ingest") return step === "upload";
+  if (option === "image-variants") return step === "delivery";
+  return option !== "image-processing" || !directions.length;
 }
 
 function mapRoles<T extends Path>(path: T, roles: Roles, searches: Context["searches"], option?: string) {
@@ -55,7 +56,9 @@ function prioritize(row: Option) {
 
 function ordered<T extends Option>(options: T[], multiple: boolean) {
   if (!multiple || options.some(o => o.id === "existing-authority")) return options;
-  return options.toSorted((a, b) => Number(prioritize(b)) - Number(prioritize(a)));
+  const pendingTiming = options.some(o => o.id === "image-processing");
+  const first = (row: T) => prioritize(row) && !(pendingTiming && (row.id === "image-ingest" || row.id === "image-variants"));
+  return options.toSorted((a, b) => Number(first(b)) - Number(first(a)));
 }
 
 function referenceFor(baseline: Reference, options: Reference[]) {
