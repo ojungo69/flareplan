@@ -4,7 +4,7 @@ interface Timing { directions: Direction[]; undecided: boolean }
 const denial = "(?:do not|don't|never|avoid|without|no(?: need (?:to|for))?|not)";
 const verb = "(?:(?:resiz|optimi[sz]|downscal)(?:e|ing)|(?:transform|compress)(?:ing)?|crop(?:ping)?)";
 const photo = "(?:(?:the|some|all) )?(?:(?:original|other|incoming|stored|uploaded) )?(?:images?|photos?|thumbnails?)";
-const target = "(?:" + photo + "|them)";
+const target = "(?:" + photo + "|them|it)";
 const job = "(?:image (?:transformations?|resizing|cropping|downscaling|compression|optimi[sz]ation)|(?:generat(?:e|ing) )?thumbnails?)";
 const operation = `(?:${job}|${verb}(?: ${target})?)`;
 const action = "(?:リサイズ|画像変換|変換|トリミング|切り抜[きくい]|縮小|圧縮|最適化|サムネイル)";
@@ -15,11 +15,24 @@ function imageOperation(text: string) {
   return englishOperation.test(text) || japaneseOperation.test(text);
 }
 
-/** Generic operations such as optimizing SQL belong to their own clause. */
+const visual = /images?|photos?|jpeg|画像|写真/;
+const pronoun = new RegExp(String.raw`\b${verb} (?:them|it)\b`);
+const deniedPronoun = new RegExp(String.raw`\b${denial} ${verb} (?:them|it)\b`, "g");
+const sentences = /[.!?;。！？；]/;
+const connector = / (?:and|but) /;
+
+function imageAntecedent(prefix: string) {
+  const clauses = prefix.split(sentences).at(-1)!.split(connector);
+  return visual.test(clauses.at(-1)!) || visual.test(clauses.at(-2) ?? "");
+}
+
+/** Generic operations such as optimizing SQL belong to their own clause.
+ * Only resolve a pronoun against the immediately preceding clause in the sentence. */
 export function requestsImageWork(text: string) {
-  return text.split(/[.!?;。！？；]| (?:and|but) /).some(clause =>
-    /images?|photos?|jpeg|画像|写真/.test(clause) &&
-    (imageOperation(clause) || /\bcrop(?:s|ped)\b|webp|watermark|透かし/.test(clause)));
+  return text.split(sentences).some(sentence =>
+    sentence.split(connector).some((clause, i, clauses) =>
+      (pronoun.test(clause) && visual.test(clauses[i - 1] ?? "")) ||
+      (visual.test(clause) && (imageOperation(clause) || /\bcrop(?:s|ped)\b|webp|watermark|透かし/.test(clause)))));
 }
 
 const decline = "[はがをも]?(?:不要|禁止|不可|しない|しません|せず|する必要はありません)";
@@ -61,8 +74,7 @@ export function maskImageExclusions(text: string, excluded: Set<string>) {
   }
   const maskAll = () => { excluded.add("image-transformation"); return " "; };
   const masked = text.replace(wholeTransform, maskAll).replace(japaneseTransform, maskAll);
-  if (!/images?|photos?|thumbnails?/i.test(text)) return masked;
-  return masked.replace(/\b(?:without|avoid) transforming them\b/g, maskAll);
+  return masked.replace(deniedPronoun, (term: string, i: number) => imageAntecedent(masked.slice(0, i)) ? maskAll() : term);
 }
 
 const usingOriginal = new RegExp(String.raw`\b(?:${operation}|thumbnails?) from (?:the )?(?:stored )?originals?\b`);

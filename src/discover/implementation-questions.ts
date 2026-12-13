@@ -1,7 +1,8 @@
 import { guessCapabilities } from "./lexicon.ts";
 
-const migration = /\b(?:mov(?:e|ing)|migrat(?:e|ing|ion)|switch(?:ing)?)\b[^.?;]{0,50}\bto (?:an? )?(?:relational database|sql)\b/;
-const japanese = /(?:sql|リレーショナル(?:データベース|db)?) *に(?:移行|変更|移す)/;
+const moveTo = /\b(?:mov(?:e|ing)|migrat(?:e|ing|ion)|switch(?:ing)?)\b[^.?;]{0,50}\bto (?:an? )?(?:relational database|sql)\b/;
+const migration = new RegExp(moveTo.source + String.raw`|\b(?:sql|relational database) migration\b`);
+const japanese = /(?:sql|リレーショナル(?:データベース|db)?) *[にへ]の?(?:移行|変更|移す)/;
 
 // A question about replacing a known lookup is not a requirement to keep two databases.
 // Keep the wording for product discovery and remove only the proposed migration from the
@@ -9,11 +10,12 @@ const japanese = /(?:sql|リレーショナル(?:データベース|db)?) *に(?
 function migrationIntent(text: string) {
   if (!migration.test(text) && !japanese.test(text)) return "none";
   const question = /\b(?:(?:should|could|would|do) (?:we|i)\b|(?:worth|benefit|advantage)\b|(?:would|could) $)/;
-  const considering = /^(?:すべき|した方|べき|(?:する)?(?:利点|メリット|必要|価値))/;
+  const considering = /^(?:すべき|した方|べき|(?:する|は|が)?(?:利点|メリット|必要|価値))/;
   const clauses = text.split(/[.!?;。！？；]/);
   const rest = clauses.map(s => {
     const start = s.search(migration);
-    if (start >= 0 && question.test(s.slice(0, start))) return s.replace(migration, "");
+    const before = s.slice(0, start);
+    if (start >= 0 && (question.test(before) || /\bis (?:an? |the )?$/.test(before))) return s.replace(migration, "");
     return s.replace(japanese, (term: string, i: number) => considering.test(s.slice(i + term.length)) ? "" : term);
   });
   if (rest.every((s, i) => s === clauses[i])) return "move";
@@ -41,8 +43,9 @@ const migrationEn = new RegExp(migration.source, "g");
 const migrationJa = new RegExp(japanese.source, "g");
 function withoutRefusals(text: string) {
   const english = text.replace(migrationEn, (term: string, i: number) => {
-    const before = text.slice(Math.max(0, i - 40), i);
-    return /\b(?:not|no|never|don't|avoid|without) (?:want to )?$/.test(before) ? " " : term;
+    const before = text.slice(Math.max(0, i - 60), i).replace(/\b(?:an?|the) $/, "")
+      .replace(/\b(?:want|plans?|planning|intend|need) (?:to|for) $/, "");
+    return /\b(?:not|no|never|don't|avoid|without) $/.test(before) ? " " : term;
   });
   return english.replace(migrationJa, (term: string, i: number) => {
     const after = english.slice(i + term.length);
@@ -50,13 +53,39 @@ function withoutRefusals(text: string) {
   });
 }
 
+const store = /\b(?:kv|key[ -]value)\b/;
+const statements = (text: string) => text.split(/[.,!?;。！？；、]| (?:and|but) /);
+
+function retainsStore(clause: string) {
+  const requested = clause.replace(/\b(?:not|no longer|never|don't) (?:want to )?(?:keep|retain|continue using|stay on)\b/g, " ")
+    .replace(/(?:維持|継続)(?:しない|しません|せず)|残さない/g, " ");
+  return store.test(clause) && /\b(?:keep|retain|continue using|stay on)\b|残[すし]|維持|継続/.test(requested);
+}
+
+function keptLookup(text: string) {
+  const clauses = statements(text);
+  if (clauses.some(retainsStore)) return true;
+  // An explicit migration source outranks a previously mentioned store. A move of
+  // different named records can coexist with an independently described lookup.
+  const move = moveTo.exec(text)?.[0];
+  if (!move || store.test(move) || /\b(?:these|those|this|that|it|them|lookups?)\b/.test(move)) return false;
+  const object = move.slice(move.indexOf(" ") + 1, move.lastIndexOf(" to ")).replace(/^(?:the|our) /, "");
+  if (!object) return false;
+  return clauses.some(s => !migration.test(s) && store.test(s) && !s.includes(object) &&
+    /\b(?:reads?|lookups?|by key|cache|store)\b/.test(s));
+}
+
 function checkLookup(caps: Set<string>, text: string, compare: Set<string>) {
   if (!/\bkv\b/.test(text) && !caps.has("key-value")) return;
   const rest = withoutRefusals(text);
   if (rest !== text && !guessCapabilities(rest).some(hit => hit.capability === "sql-relational")) caps.delete("sql-relational");
   const intent = caps.has("sql-relational") ? migrationIntent(rest) : "none";
-  if (intent === "none" && !/\b(?:reads?|lookups?|keys?)\b|読み取|キー/.test(text)) return;
-  if (intent === "move") {
+  if (intent === "none") {
+    const clauses = text.split(/[.!?;。！？；]/);
+    const read = clauses.some(s => store.test(s) && /\b(?:reads?|lookups?|keys?)\b|読み取|キー/.test(s));
+    if (!read && !(caps.has("sql-relational") && clauses.some(retainsStore))) return;
+  }
+  if (intent === "move" && !keptLookup(rest)) {
     // The existing lookup is the source of a migration. A separate role can still require it.
     caps.delete("key-value");
     return;
@@ -71,11 +100,32 @@ function checkLookup(caps: Set<string>, text: string, compare: Set<string>) {
 const scheduled = (s: string) => /\bdaily job\b|毎日の定期処理/.test(s) ||
   guessCapabilities(s).some(hit => hit.capability === "scheduled-execution");
 
+const expiryModifiers = new Set(["the", "old", "expired", "temporary", "stored", "r2", "these", "those"]);
+function handlesExpiry(purpose: string) {
+  const verb = /^(?:expire|delet(?:e|ing)|remove|clean up|scan) /;
+  if (!verb.test(purpose)) return false;
+  const target = purpose.replace(verb, "")
+    .replace(/ (?:in|from) (?:the |our )?(?:same |r2 )?bucket$/, "")
+    .replace(/ by age$/, "");
+  const words = target.split(" ");
+  const noun = words.pop() ?? "";
+  return /^(?:objects?|files?|blobs?|buckets?|them|it)$/.test(noun) && words.every(word => expiryModifiers.has(word));
+}
+
 function separatePurpose(clause: string, caps: Set<string>) {
-  const purpose = /\b(?:scheduled (?:job|task)|cron job|nightly scan) (?:to|for) (.+)/.exec(clause)?.[1];
+  const purpose = /\b(?:scheduled (?:job|task)|cron job|nightly scan) (?:to|for) (.+)/.exec(clause)?.[1]?.trim();
   if (!purpose) return /別[にの]|単独/.test(clause);
-  if (caps.has("object-lifecycle") && /\b(?:expire|delet(?:e|ing)|remove|clean up|scan)\b/.test(purpose)) return false;
-  return !/\bpoll(?:ing)?\b/.test(purpose);
+  if (caps.has("object-lifecycle") && handlesExpiry(purpose)) return false;
+  if (caps.has("object-event-notifications") && /^poll (?:the |our )?(?:r2 )?bucket$/.test(purpose)) return false;
+  return !(caps.has("durable-multistep-execution") && /^poll for (?:an? )?approval$/.test(purpose));
+}
+
+// Preserve the whole purpose following a single schedule. Split only when another
+// clause mentions its own timing, so one rejected schedule cannot mask another.
+function schedules(sentence: string) {
+  if (!scheduled(sentence)) return [];
+  const parts = sentence.split(/[、,]| (?:and|but|also) /).filter(scheduled);
+  return parts.length > 1 ? parts : [sentence];
 }
 
 function scheduleIntent(clause: string, caps: Set<string>) {
@@ -93,7 +143,7 @@ function considerSchedule(caps: Set<string>, text: string, compare: Set<string>)
   if (!caps.has("scheduled-execution")) return;
   const alternative = caps.has("object-lifecycle") || caps.has("object-event-notifications") ||
     caps.has("durable-multistep-execution") || caps.has("database-time-travel");
-  const intents = text.split(/[.!?;。！？；、,]| (?:and|but|also) /).filter(scheduled).map(c => scheduleIntent(c, caps));
+  const intents = text.split(/[.!?;。！？；]/).flatMap(schedules).map(c => scheduleIntent(c, caps));
   if (!intents.length || intents.includes("required")) return;
   if (intents.includes("compare")) {
     if (!alternative) return;

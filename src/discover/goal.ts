@@ -1,7 +1,10 @@
 import { localQuery } from "./product-search.ts";
 import { guessCapabilities } from "./lexicon.ts";
 import { imageFlow, imageLimits, maskImageExclusions, requestsImageWork } from "./image-flow.ts";
-import { assignedOnly, createVector, embeddingPolicy, entirelyDeclined, maskExistingOperations, modelWork, operations, requestedOperations } from "./model-work.ts";
+import {
+  type Assignments, assignedOnly, assignedRoles, createVector, embeddingPolicy, entirelyDeclined,
+  maskExistingOperations, modelWork, operations, requestedOperations,
+} from "./model-work.ts";
 import { formPolicy } from "./form-roles.ts";
 import { checkImplementations } from "./implementation-questions.ts";
 
@@ -42,7 +45,7 @@ function negated(before: string) {
 
 function exclude(text: string) {
   const excluded = new Set<string>();
-  const assigned = new Set<string>();
+  const assigned: Assignments = new Map();
   text = maskExistingOperations(text, assigned);
   text = maskImageExclusions(text, excluded).replace(declinedRuntime, () => {
     excluded.add("runtime-worker-loading");
@@ -218,7 +221,7 @@ function requestPart(text: string, declined: string[] = []) {
   const part = exclude(original);
   const goal = requestedOperations(part.goal, declined);
   const restricted = goal !== part.goal || !!part.assigned.length || operations.some(([name]) => part.excluded.includes(name));
-  const onlyDeclined = restricted && entirelyDeclined(original, [...declined, ...part.excluded, ...part.assigned]);
+  const onlyDeclined = restricted && entirelyDeclined(original, [...declined, ...part.excluded, ...part.assigned.map(a => a.name)]);
   return { original, ...part, goal, restricted, onlyDeclined };
 }
 
@@ -277,21 +280,21 @@ function independentCode(text: string) {
     (loadedAtRuntime.test(sentence) || loadedProgram.test(sentence)) && !shellCommand(sentence));
 }
 
-
 /** Carry constraints across roles, but never combine isolated words into a new requirement. */
 export function splitGoal(query: string, phrases: string[], ga?: boolean, current: string[] = []) {
   const existingPages = current.includes("pages");
+  const existingKV = current.includes("kv");
   const original = requestPart(query);
   const forms = formPolicy(original.original);
-  const duties = phrases.map(text => requestPart(text, [...original.excluded, ...original.assigned]));
+  const duties = phrases.map(text => requestPart(text, [...original.excluded, ...assignedRoles(text, original.assigned)]));
   const embeddings = embeddingPolicy([original, ...duties]);
   const goal = parsePart(original, { externalHandler: forms.elsewhere, handlesOnPages: forms.handlesOnPages,
-    existingKV: current.includes("kv"), existingPages, embeddings });
+    existingKV, existingPages, embeddings });
   // If a job identifies where the shell runs, a different job can load a Worker independently.
   const requireShell = goal.shell && !duties.some(d => shellCommand(d.goal));
   const keepObjects = goal.excluded.includes("object-lifecycle") && !goal.capabilities.has("object-lifecycle");
   const roles = duties.map(part => parsePart(part, {
-    existingPages, externalHandler: goal.externalHandler || forms.externalRole(part.original), requireShell, keepObjects, embeddings,
+    existingKV, existingPages, externalHandler: goal.externalHandler || forms.externalRole(part.original), requireShell, keepObjects, embeddings,
   }));
   const parts = [goal, ...roles];
   const limits = executionLimits(goal, roles);
@@ -303,9 +306,10 @@ export function splitGoal(query: string, phrases: string[], ga?: boolean, curren
     overlaps: parts.some(p => p.overlaps),
   };
   const capabilities = new Set(parts.flatMap(p => [...p.capabilities]));
+  const comparison = new Set(parts.flatMap(p => [...p.comparison]));
   const excludeImages = (omit: Set<string>) => new Set([...omit, "images", "product:images"]);
   return {
-    terms: { ...goal, ...shared, capabilities, omit: images.prohibited ? excludeImages(limits.combined) : limits.combined, imageFlow: images.combined },
+    terms: { ...goal, ...shared, capabilities, comparison, omit: images.prohibited ? excludeImages(limits.combined) : limits.combined, imageFlow: images.combined },
     roles: roles.map(role => {
       const flow = images.role(role.imageFlow);
       const omit = limits.role(role.shell);

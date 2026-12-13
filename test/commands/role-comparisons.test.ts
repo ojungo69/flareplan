@@ -308,6 +308,42 @@ it("does not treat an unknown job as an explicitly declined operation", async ()
 });
 
 it.each([
+  ["Our existing provider handles translation for invoices.", "translate support tickets"],
+  ["Our existing provider summarizes invoices.", "summarize monthly reports"],
+  ["Our existing provider handles translation for invoices.", "translate invoices and translate support tickets"],
+  ["Our existing provider handles translation for invoices.", "translate invoices and support tickets"],
+  ["請求書の翻訳は既存サービスが処理します。", "問い合わせを翻訳する"],
+])("retains a role for a different object when %s (%s)", async (query, job) => {
+  const data = await check(job + ",object storage", query);
+  expect(data.inferred_capabilities).toContain("ai-inference");
+  expect(data.options[0]).toMatchObject({
+    products: expect.arrayContaining(["workers-ai", "r2"]), unmapped_role_indexes: [],
+  });
+});
+
+it.each([
+  ["Our existing provider handles translation for invoices.", "translate invoices"],
+  ["Our existing provider summarizes invoices.", "summarize the invoices"],
+  ["Our existing provider handles translation for invoices and reports.", "translate reports"],
+  ["請求書の翻訳は既存サービスが処理します。", "請求書を翻訳する"],
+])("keeps an assigned operation with the matching object when %s (%s)", async (query, job) => {
+  const data = await check(job + ",object storage", query);
+  expect(data.inferred_capabilities).not.toContain("ai-inference");
+  expect(data.options[0]).toMatchObject({ products: ["r2"], unmapped_role_indexes: [0] });
+});
+
+it("keeps the matching old job out when the original request assigns a second job explicitly", async () => {
+  const data = await check("translate invoices,translate support tickets,object storage",
+    "Our existing provider handles translation for invoices. Translate support tickets.");
+  expect(data).toMatchObject({ role_searches: [
+    { supported_by: [] }, { supported_by: ["workers-ai"] }, { supported_by: ["r2"] },
+  ] });
+  expect(data.options.find(o => o.products.includes("workers-ai") && o.products.includes("r2"))).toMatchObject({
+    mapped_role_indexes: [1, 2], unmapped_role_indexes: [0],
+  });
+});
+
+it.each([
   "We already use two hosted language models. Switch to a backup provider on failures and record token counts.",
   "Log token usage and fail over between LLM providers.",
   "既存の言語モデルを維持したまま、障害時は予備のプロバイダに切り替えたい。",
@@ -361,6 +397,9 @@ it.each([
   "KV でキーを指定して読み取り、多少古くても構いません。SQL に移行すべきですか？",
   "今の KV の読み取りを SQL に移す利点はある？",
   "Would moving the existing KV lookup to SQL help?",
+  "We read records by key from KV. Do we need a SQL migration?",
+  "KV lookup service. Is a migration to SQL necessary?",
+  "KV の読み取りを使っています。SQL への移行は必要ですか？",
   "KV reads by key can tolerate stale reads. Should we switch to SQL?",
   "KV の読み取りは数分古い値を読んでもよい。SQL に移行すべきですか？",
   "We read a record from KV by key. Stale reads are acceptable. Should we move to SQL?",
@@ -379,7 +418,42 @@ it("does not suggest keeping a stale lookup when strong consistency is required"
 });
 
 it.each([
+  "Keep our key-value cache in KV for sessions. Move invoices to SQL.",
+  "Move invoices to SQL. Keep our key-value cache in KV for sessions.",
+  "Keep our session cache in KV and move invoices to a relational database.",
+  "Keep the session cache in KV. Store invoices in SQL.",
+  "セッション用の KV は維持します。請求書を SQL へ移行します。",
+  "We read sessions from KV by key. Migrate the invoice data to SQL.",
+  "セッションの読み取りは KV に残す。売上データを SQL に移行する。",
+])("keeps the source of an independent lookup distinct from a SQL move in %s", async query => {
+  const data = await check("", query, "--current", "kv");
+  expect(data.inferred_capabilities).toEqual(expect.arrayContaining(["key-value", "sql-relational"]));
+  expect(data.options[0]).toMatchObject({ products: expect.arrayContaining(["kv", "d1"]), added: ["d1"], unmapped: [] });
+});
+
+it("keeps an independent proposed migration optional", async () => {
+  const data = await check("", "Keep the session key-value cache. Should we move invoices to SQL?", "--current", "kv");
+  expect(data.comparison_only_capabilities).toEqual(["sql-relational"]);
+  expect(data.options[0]).toMatchObject({ products: ["kv"], added: [] });
+});
+
+it.each([
+  "Keep our identifiers. A separate service uses KV. Generate embeddings and search by vector similarity.",
+  "番号の形式は維持します。別件では KV を使っています。埋め込みを生成して類似検索します。",
+  "Read the source documents. A separate app uses KV. Generate embeddings and search by vector similarity.",
+])("does not attach unrelated KV usage to %s", async query => {
+  const data = await check("run text embedding inference,vector similarity search", query, "--current", "workers,kv");
+  expect(data.inferred_capabilities).not.toContain("key-value");
+  expect(data.options[0]).toMatchObject({ products: expect.arrayContaining(["workers-ai", "vectorize"]), unmapped: [] });
+});
+
+it.each([
   "We read KV by key. Do not move to SQL.",
+  "We read from KV by key. We do not plan to move to SQL.",
+  "Read KV by key. We don't intend to switch to a relational database.",
+  "Read KV by key. We have no plans to move to SQL.",
+  "Read KV by key. No need for a SQL migration.",
+  "KV の読み取りから SQL に移行する予定はありません。",
   "We read KV by key. No migration to SQL.",
   "We read KV by key. Avoid migrating to a relational database.",
   "KV の読み取りを SQL に移行しない。",
@@ -423,6 +497,9 @@ it.each([
   ["", "KV の読み取りに強い整合性が必要です。", "kv,d1"],
   ["", "Read KV by key. We require multi-statement transactions.", "kv,d1"],
   ["", "Read KV by key. Use compare-and-swap.", "kv,d1"],
+  ["", "Store records in KV and read them by key. Strong consistency is required.", "kv,d1"],
+  ["", "We use KV and read records by key. All updates require compare-and-swap.", "kv,d1"],
+  ["", "KV に保存して、キー指定で読み取る。強い整合性が必要です。", "kv,d1"],
   ["", "Our primary KV read requires strong consistency. Should we move to SQL? Build separate reports with SQL joins.", "kv,d1"],
   ["", "We read KV by key. We cannot tolerate stale reads.", "kv,d1"],
   ["", "KV のキーから古い値を読んではいけない。", "kv,d1"],
@@ -455,7 +532,14 @@ it.each([
 it.each([
   "Read from KV by key. Move these lookups to a relational database.",
   "Move the current KV key-value lookup to SQL.",
+  "Read from KV by key. Complete the SQL migration.",
+  "Read invoices from KV by key. Move invoices to SQL.",
+  "We store invoices in KV. Move invoices to SQL.",
+  "We read invoice data from KV by key. Migrate the invoice data to SQL.",
   "Move from KV to SQL. Stop using the key-value store.",
+  "Do not keep the key-value cache in KV. Move the lookup to SQL.",
+  "We no longer want to keep invoices in KV. Move invoices to SQL.",
+  "KV のキーによる検索を維持しない。SQL に移行する。",
   "We read KV values by key today. Migrate these records to SQL.",
   "今の KV での読み取りを SQL に移行してください。",
 ])("does not lead with the old lookup when the migration is required in %s", async query => {
@@ -481,6 +565,26 @@ it.each([
   expect(data.inferred_capabilities).not.toContain("scheduled-execution");
   expect(data.options[0]).toMatchObject({ id: design, products: [target], unmapped: [] });
   expect(data.options.some(o => o.products.includes("workers"))).toBe(false);
+});
+
+it.each([
+  ["kv", "Keep the existing lookup.", "KV reads by key can be stale. Should we move the lookup to a relational database?", "sql-relational", "d1"],
+  ["r2", "Store files in R2.", "Expire stored objects. Do we need a scheduled job?", "scheduled-execution", "workers"],
+])("keeps comparisons inside a role on %s available for research", async (stack, goal, role, capability, product) => {
+  const data = await check(role, goal, "--current", stack);
+  expect(data.comparison_only_capabilities).toEqual([capability]);
+  expect(data.inferred_capabilities).not.toContain(capability);
+  expect(data.products.find(p => p.slug === product)?.claims).toContainEqual(expect.objectContaining({ capability }));
+  expect(data.options[0]).toMatchObject({ products: [stack], added: [] });
+});
+
+it.each([
+  ["kv", "KV reads by key. Should we move the lookup to SQL?", "SQL database", "sql-relational"],
+  ["r2", "Expire stored objects. Do we need a scheduled job?", "scheduled invoicing", "scheduled-execution"],
+])("keeps another explicit requirement on %s over a comparison-only mention", async (stack, role, required, capability) => {
+  const data = await check(role + "," + required, "Independent jobs", "--current", stack);
+  expect(data.inferred_capabilities).toContain(capability);
+  expect(data.comparison_only_capabilities ?? []).not.toContain(capability);
 });
 
 it("marks a proposed scheduled scan for comparison and keeps its evidence separate", async () => {
@@ -509,6 +613,12 @@ it.each([
   ["Do I need a scheduled job to build a report?", "scheduled-execution"],
   ["Expire old objects. Do we need a scheduled job to build a separate report?", "scheduled-execution"],
   ["Expire old objects. Do I need a scheduled job for my recurring invoices?", "scheduled-execution"],
+  ["Expire old objects. Do we need a scheduled job to delete inactive user accounts?", "scheduled-execution"],
+  ["Expire old objects in R2. Do we need a scheduled job to delete expired objects and generate an unrelated report?", "scheduled-execution"],
+  ["Expire old objects. Do we need a scheduled job to scan user records?", "scheduled-execution"],
+  ["Expire old objects. Do we need a scheduled job to delete expired objects and email me a summary?", "scheduled-execution"],
+  ["Expire old objects. Do we need a scheduled job to delete stale rows?", "scheduled-execution"],
+  ["Expire old objects. Do we need a scheduled job to poll another service?", "scheduled-execution"],
   ["Do I need a scheduled task to export an unrelated report? Expire old objects.", "scheduled-execution"],
   ["バケットの古いオブジェクトを削除する。別に集計の定期ジョブは必要ですか？", "scheduled-execution"],
   ["KV reads by key can be stale. Should we move to SQL if we need joins?", "sql-relational"],
@@ -931,6 +1041,8 @@ it("does not lend independence from a separate storage job to execution", async 
 
 it.each([
   "Resize images before uploading them to the R2 bucket",
+  "Store images in R2 and crop them before upload.",
+  "Receive a photo and downscale it before storage.",
   "画像をリサイズしてからバケットに保存する",
 ])("preserves the storage direction for %s", async goal => {
   const result = await check("", goal, "--current", "r2");
@@ -1050,6 +1162,10 @@ it.each([
   "No image optimization. Store original photos.",
   "No need for image compression. Store original photos.",
   "Do not optimize the original photos. Keep them in R2.",
+  "Store photos in R2 and do not optimize them.",
+  "Save images in R2 and never compress them.",
+  "Store photos in R2 and do not transform them.",
+  "Save a photo in the bucket and avoid downscaling it.",
   "画像の切り抜きは不要。原本を保存する。",
   "Do not resize images. Store the manifest.",
   "Store original photos without transforming them.",
@@ -1061,6 +1177,25 @@ it.each([
   expect(data.options.some(o => o.products.includes("images"))).toBe(false);
   expect(data.options.some(o => o.products.includes("r2"))).toBe(true);
   expect(data.facts.some(f => f.id.startsWith("SF-r2-images-"))).toBe(false);
+});
+
+it.each([
+  "Store photos in R2 and do not optimize them.",
+  "Save images in R2 and never compress them.",
+  "Store photos in R2 and do not transform them.",
+  "Store images in R2 but never crop them.",
+])("does not turn a negated pronoun into a new image requirement for %s", async goal => {
+  const data = await check("", goal, "--current", "r2");
+  expect(data.inferred_capabilities).not.toContain("image-transformation");
+  expect(data.options.some(o => o.products.includes("images"))).toBe(false);
+});
+
+it.each([
+  "Store photos in R2 and do not optimize them before upload. Resize photos on demand.",
+  "Store images and logs in R2. Do not compress the logs. Resize the images on demand.",
+])("still permits a separate positive direction for %s", async query => {
+  const data = await check("image transformation,object storage", query, "--current", "r2");
+  expect(data.options[0]?.id).toBe("image-variants");
 });
 
 it.each([
@@ -1090,6 +1225,7 @@ it.each([
 
 it.each([
   "Resize images from stored originals.",
+  "Store photos in R2 and optimize them on demand.",
   "Generate thumbnails from the originals.",
   "Resize images on demand and then upload the manifest.",
   "Resize images on demand and then save the manifest.",

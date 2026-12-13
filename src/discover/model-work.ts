@@ -26,19 +26,54 @@ function alreadyHandled(before: string, after: string) {
     /^の?(?:プロバイダ|サービス|提供元|事業者|api)/.test(after);
 }
 
-export function maskExistingOperations(text: string, assigned: Set<string>) {
+// Targets are only used inside the local query parser. An unmatched or additional target
+// must not inherit the provider assigned to a different job.
+export type Assignments = Map<string, Set<string>>;
+
+function operationTargets(text: string, term: string, index: number): string[] {
+  const before = text.slice(0, index);
+  const after = text.slice(index + term.length);
+  if (/^メッセージ[をの]/.test(term)) return ["メッセージ"];
+  const ja = /([^。、！？\s]{1,30})[をの]$/.exec(before)?.[1];
+  if (ja) return ja === "既存" ? [""] : ja.split("と");
+  if (!/^[a-z]/.test(term)) return [""];
+  const subject = after.split(/[.!?;]| (?:but|then|into|using|with) /, 1)[0]!.trim();
+  if (/^(?:provider|service|endpoint|api)s?\b/.test(subject)) return [""];
+  return subject.split(/,? (?:and|or) |, /).map(s => s.replace(/^(?:of|for) /, "").replace(/^(?:the|our|an?) /, ""));
+}
+
+export function maskExistingOperations(text: string, assigned: Assignments) {
   for (const { name, pattern } of tasks) {
     text = text.replace(pattern, (term: string, index: number) => {
       if (!alreadyHandled(text.slice(Math.max(0, index - 72), index), text.slice(index + term.length))) return term;
-      assigned.add(name);
+      const targets = assigned.get(name) ?? new Set<string>();
+      for (const target of operationTargets(text, term, index)) targets.add(target);
+      assigned.set(name, targets);
       return " ";
     });
   }
   return text;
 }
 
-export function assignedOnly(text: string, assigned: Set<string>) {
-  return tasks.filter(t => assigned.has(t.name) && text.search(t.pattern) < 0).map(t => t.name);
+function targetsIn(text: string, pattern: RegExp) {
+  return [...text.matchAll(pattern)].flatMap(hit => operationTargets(text, hit[0], hit.index));
+}
+
+export function assignedOnly(text: string, assigned: Assignments) {
+  return tasks.flatMap(task => {
+    const targets = new Set(assigned.get(task.name));
+    if (!targets.size) return [];
+    const requested = targetsIn(text, task.pattern);
+    if (requested.length) targets.delete("");
+    for (const target of requested) targets.delete(target);
+    return targets.size ? [{ ...task, targets }] : [];
+  });
+}
+
+export function assignedRoles(role: string, assignments: ReturnType<typeof assignedOnly>) {
+  const text = role.normalize("NFKC").toLowerCase().replace(/\s+/g, " ");
+  return assignments.filter(({ pattern, targets }) => targets.has("") || targetsIn(text, pattern).every(t => targets.has(t)))
+    .map(t => t.name);
 }
 
 /** Keep an unknown conjunct in the search. An unmapped job may still be necessary. */
