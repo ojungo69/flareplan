@@ -208,7 +208,7 @@ export const recommend: Command = (argv, ctx) => runCommand(ctx, "recommend", ar
   const extra = unique([...launch.focus.keys(), ...leads.flatMap(lead => lead.product_ids)])
     .filter(id => !shortlist.includes(id) && !terms.omit.has(id)).slice(0, 2);
   const selected = [...shortlist, ...extra].map(slug => ({ slug, listing: index.products.find(p => p.slug === slug), role: roles.get(slug) }));
-  const { products, facts, unresolved } = await adviceEvidence(selected, rolesToCheck, plans, { fetcher, now, offline }, untrusted);
+  const { products, facts, unresolved } = await adviceEvidence(selected, rolesToCheck, plans, { fetcher, now, offline, blocked: terms.blocked }, untrusted);
   const priority = researchFocus(searches, launch.focus);
   const count = searches.length ? 4 : 2;
   const ordinary = new Set(selected.filter((p, i) => p.listing && (priority.has(p.slug) || !products[i]!.claims.length)).slice(0, count));

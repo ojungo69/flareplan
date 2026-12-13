@@ -413,6 +413,8 @@ it("holds onto a stored requirement's capability even when no phrase restates it
 });
 
 it.each([
+  ["No managed retrieval. Offer Search for Agents for our public website.", "ai-search", "managed-retrieval", "search-for-agents", "managed-index"],
+  ["ナレッジベースは不要。Search for Agents を提供する。", "ai-search", "managed-retrieval", "search-for-agents", "managed-index"],
   ["No browser automation. Take a screenshot.", "browser-run", "browser-automation", "browser-page-export", "browser-control"],
   ["Do not store recorded video. Stream live video.", "stream", "video-storage", "video-streaming", "single-service"],
   ["Do not issue short-lived S3-compatible download links. Use a presigned PUT.", "r2", "signed-object-download", "signed-object-upload", "direct-download"],
@@ -430,6 +432,22 @@ it.each([
     expect(result.options).toEqual(expect.arrayContaining([expect.objectContaining({ products: [service], unmapped: [refused], purchases: [] })]));
     expect(env.actions.some(a => a.why.template === "recommend.confirm-declared-scope")).toBe(true);
   });
+
+it("never restores a declined claim from an explicit role or a default architectural claim", async () => {
+  const reqs = join(dir, ".flareplan", "inputs", "requirements");
+  await mkdir(reqs, { recursive: true });
+  await writeFile(join(reqs, "lookup.yaml"), JSON.stringify({
+    key: "lookup", title: "Public endpoint", statement: "No managed retrieval. Offer Search for Agents.",
+    capabilities: ["managed-retrieval", "search-for-agents"], priority: "must", semantics: {},
+  }));
+  const { result, env } = await run(["--requirement", "REQ-lookup", "--current", "ai-search",
+    "--roles", "managed retrieval,search for agents", "--offline"]);
+  const open = { unmapped: ["managed-retrieval"], unmapped_role_indexes: [0] };
+  expect(result).toMatchObject({ baseline: open });
+  expect(result.options.find(o => o.id === "discoverable-search")).toMatchObject(open);
+  expect(result.products.find(p => p.slug === "ai-search")).toMatchObject({ claims: [{ capability: "search-for-agents" }] });
+  expect(env.actions.some(a => a.why.template === "recommend.confirm-declared-scope")).toBe(true);
+});
 
 it("exposes incomplete configuration and refuses to infer deployment from just one environment", async () => {
   await writeFile(join(dir, "wrangler.json"), JSON.stringify({ name: "worker", main: "index.js",

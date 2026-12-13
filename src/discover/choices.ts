@@ -2,7 +2,7 @@ import type { RequirementInput } from "../core/schema/inputs.ts";
 import { loadCatalog } from "./catalog.ts";
 import { dependencies } from "./dependencies.ts";
 import { requestedText } from "./lexicon.ts";
-import { executionSignals, type goalQuery } from "./goal.ts";
+import { executionSignals, type goalQuery, withoutOptionalReader } from "./goal.ts";
 import type { Direction } from "./image-flow.ts";
 
 interface Design {
@@ -19,6 +19,7 @@ interface Need {
   imageFlow: ReturnType<typeof goalQuery>["imageFlow"];
   suppliedVectors: boolean;
   omit: Set<string>;
+  blocked: ReadonlySet<string>;
   external: boolean;
   overlaps: boolean;
   has: (id: string) => boolean;
@@ -154,8 +155,8 @@ function storage({ has, current, text }: Need): Design[] {
 function analytics(text: string, has: Need["has"]): Design[] {
   if (!(has("streaming-ingestion") || has("iceberg-analytics") || /iceberg|parquet|data lake|データレイク/.test(text))) return [];
   const out = [];
-  const ingest = has("streaming-ingestion") || /ingest|events?|streaming|ストリーム|イベント|取り込み/.test(text);
-  const catalog = has("iceberg-catalog") || /iceberg/.test(text);
+  const ingest = has("streaming-ingestion") || /\bingest(?:ing)?\b|streaming (?:data|events?|records?) (?:in)?to\b|取り込(?:みたい|む|んで)/.test(text);
+  const catalog = has("iceberg-catalog") || has("iceberg-analytics") || /iceberg/.test(text);
   if (ingest && catalog) out.push(design("managed-tables", ["basin-pipelines", "r2", "basin-catalog"],
     "Streaming events should become open tables readable by an external engine.",
     "Use Basin Pipelines to transform records and write Iceberg tables in R2 through Basin Catalog.",
@@ -164,7 +165,7 @@ function analytics(text: string, has: Need["has"]): Design[] {
   if (ingest && !catalog) out.push(design("analytical-storage", ["basin-pipelines", "r2"],
     "Events should land in open analytical files.", "Transform and batch events into R2 with Basin Pipelines.",
     "Model delivery latency, file sizes, schema changes and storage charges.", "Interactive per-event processing is the only goal."));
-  if (catalog && (has("iceberg-analytics") || /\bsql\b|quer(y|ies)|クエリ|集計/.test(text))) out.push(design("query-tables", ["basin-catalog", "basin-sql", "r2"],
+  if (catalog && (has("iceberg-analytics") || withoutOptionalReader(text) !== text)) out.push(design("query-tables", ["basin-catalog", "basin-sql", "r2"],
     "The data is or will be in compatible Iceberg tables on R2.", "Manage table metadata in Basin Catalog and query it with Basin SQL.",
     "Validate the writer, schema, query cost and freshness.", "An existing reader handles every query or the workload needs transactional writes."));
   return out;
@@ -192,8 +193,9 @@ function processing({ text, has, semantics }: Need): Design[] {
   return out;
 }
 
-function retrieval({ has, text, suppliedVectors }: Need): Design[] {
-  const managed = has("managed-retrieval") || /\brag\b|semantic search|意味検索|セマンティック検索|社内文書/.test(text);
+function retrieval({ has, text, suppliedVectors, blocked }: Need): Design[] {
+  const managed = !blocked.has("managed-retrieval") &&
+    (has("managed-retrieval") || /\brag\b|semantic search|意味検索|セマンティック検索|社内文書/.test(text));
   const custom = has("vector-similarity-search") || (!has("ai-inference") && /custom embedding|own embedding|独自の埋め込み|ベクトル/.test(text));
   const out = [];
   if (has("public-web-search") || has("web-search-routing")) out.push(design("public-web-results", ["web-search", "ai-gateway"],
@@ -336,7 +338,8 @@ export function designs(terms: ReturnType<typeof goalQuery>, current: string[], 
   const capabilities = new Set([...terms.capabilities, ...req?.capabilities ?? []]).difference(terms.blocked);
   const text = requestedText(terms.phrase).t;
   const need = {
-    text, current, imageFlow: terms.imageFlow, suppliedVectors: terms.suppliedVectors, shell: terms.shell, omit: terms.omit, semantics: req?.semantics,
+    text, current, imageFlow: terms.imageFlow, suppliedVectors: terms.suppliedVectors, shell: terms.shell,
+    omit: terms.omit, blocked: terms.blocked, semantics: req?.semantics,
     external: terms.external, overlaps: terms.overlaps, has: (cap: string) => capabilities.has(cap),
   };
   const candidates = [coordination, execution, storage, processing, retrieval, delivery, visitors, connectivity, edge].flatMap(select => select(need))

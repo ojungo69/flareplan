@@ -29,7 +29,8 @@ async function recommend(query: string, flags: string[], pages?: Record<string, 
 
 it.each(["public-web-search", "custom-tcp-proxy", "public-http-tunnel", "browser-automation", "model-gateway",
   "identity-aware-access", "transactional-email", "inbound-email", "search-for-agents", "signed-object-download",
-  "signed-object-upload", "video-storage", "web-search-routing"])("honors a refusal of every alias for %s", capability => {
+  "signed-object-upload", "video-storage", "web-search-routing", "managed-retrieval", "streaming-ingestion",
+  "iceberg-analytics"])("honors a refusal of every alias for %s", capability => {
   const row = loadLexicon()[capability]!;
   for (const [words, locale] of [[row.en, "en"], [row.ja, "ja"]] as const) {
     for (const word of words) {
@@ -167,6 +168,174 @@ it("keeps the Internet search scope distinct from a site's search endpoint", asy
   expect(result.inferred_capabilities).not.toContain("search-for-agents");
   expect(result.options[0]?.unmapped).toEqual([]);
 });
+
+it.each([false, true])("combines two requested sources with a gateway already in use, roles %s", async withRoles => {
+  const query = "We already use an AI gateway. We need up-to-date results from the open web plus answers from a private collection of manuals.";
+  const roles = withRoles ? ["--roles", "web search,managed retrieval"] : [];
+  const report = await recommend(query, ["--current", "ai-gateway", ...roles]);
+  expect(report.inferred_capabilities).toEqual(expect.arrayContaining(["managed-retrieval", "public-web-search"]));
+  expect(report.options[0]).toMatchObject({
+    products: expect.arrayContaining(["web-search", "ai-gateway", "ai-search"]),
+    added: expect.arrayContaining(["web-search", "ai-search"]),
+  });
+});
+
+it("requires separate evidence for a third role performed by the mandatory gateway", async () => {
+  const query = "Route model requests. Search the public web and search our internal documents.";
+  const combined = await recommend(query, ["--ga-only"]);
+  const products = ["web-search", "ai-search", "ai-gateway"];
+  expect(combined.options).toContainEqual(expect.objectContaining({
+    products: expect.arrayContaining(products), unmapped: [], stage_conflicts: ["web-search"],
+  }));
+  const blocked = await recommend(query + " We cannot use AI Gateway.", ["--current", "ai-gateway"]);
+  expect(blocked.options.flatMap(o => o.products)).not.toContain("web-search");
+  const unavailable = await recommend(query, ["--current", "ai-gateway"], {});
+  expect(unavailable.options.map(o => o.id)).not.toContain("complementary-roles");
+  expect(unavailable.options.every(o => o.unmapped.length > 0)).toBe(true);
+});
+
+it.each(["web search", "Web検索", "ウェブ検索"])("understands a short role for %s", async role => {
+  const report = await recommend("One lookup.", ["--roles", role]);
+  expect(report.inferred_capabilities).toContain("public-web-search");
+  expect(report.options[0]?.products).toEqual(["web-search", "ai-gateway"]);
+});
+
+it.each([
+  "自社の文書だけを検索対象にします。", "非公開資料のみを検索したい。Web検索は不要です。",
+  "Search our internal manuals only.", "Get answers from a private handbook only.",
+])("keeps a collection boundary when a role says web search in %s", async query => {
+  const report = await recommend(query, ["--roles", "web search"]);
+  expect(report.inferred_capabilities).toContain("managed-retrieval");
+  expect(report.options[0]?.products).toEqual(["ai-search"]);
+  expect(report.options.flatMap(o => o.products)).not.toContain("web-search");
+});
+
+it("keeps an independent public source beside a private-only lookup", async () => {
+  const report = await recommend("Search our internal documents only for HR. Separately, get results from the open web for prices.", []);
+  expect(report.options[0]?.products).toEqual(expect.arrayContaining(["web-search", "ai-search", "ai-gateway"]));
+});
+
+it.each([
+  "Search the web for prices and search our internal manuals.",
+  "Web検索がしたい。自社の資料も検索したい。",
+])("recognizes both requested lookups without role labels in %s", async query => {
+  const report = await recommend(query, []);
+  expect(report.options[0]?.products).toEqual(expect.arrayContaining(["web-search", "ai-gateway", "ai-search"]));
+});
+
+it("does not restore a declined managed index through a semantic search cue", async () => {
+  const result = await recommend("No managed retrieval. Use semantic search with our own embedding model.", []);
+  expect(result.options.map(o => o.id)).not.toContain("managed-index");
+  expect(result.options.map(o => o.id)).toContain("custom-index");
+});
+
+it("does not credit a refused private lookup as another use of the same service", async () => {
+  const result = await recommend("No managed retrieval. Offer Search for Agents for our public website.",
+    ["--current", "ai-search", "--roles", "managed retrieval,search for agents"]);
+  expect(result.inferred_capabilities).not.toContain("managed-retrieval");
+  expect(result.inferred_capabilities).toContain("search-for-agents");
+  expect(result.options.map(o => o.id)).toContain("discoverable-search");
+  expect(result.options.map(o => o.id)).not.toContain("custom-index");
+});
+
+it.each([
+  ["Do not use results from the open web.", "search the web", "public-web-search"],
+  ["Do not search our internal documents.", "search our private manuals", "managed-retrieval"],
+  ["There is no need for managed retrieval.", "search our internal manuals", "managed-retrieval"],
+  ["社内の文書を検索しない。", "自社の資料を検索", "managed-retrieval"],
+  ["自社の文書を検索する必要はありません。", "managed retrieval", "managed-retrieval"],
+  ["イベントデータを継続的にIcebergに取り込まない。", "streaming ingestion", "streaming-ingestion"],
+  ["イベントを継続的にIcebergに取り込む必要はない。", "streaming ingestion", "streaming-ingestion"],
+  ["No streaming ingestion. Query Iceberg tables.", "stream event records into Iceberg", "streaming-ingestion"],
+  ["Do not ingest events into Apache Iceberg. Query Iceberg tables.", "streaming ingestion", "streaming-ingestion"],
+])("does not revive a declined operation through a different phrase for %s", async (query, role, capability) => {
+  const report = await recommend(query, ["--roles", role]);
+  expect(report.inferred_capabilities).not.toContain(capability);
+  expect(report.options.map(o => o.id)).not.toContain("managed-index");
+  expect(report.options.flatMap(o => o.products)).not.toContain("basin-pipelines");
+});
+
+it.each([
+  "Feed structured event rows continuously into Iceberg tables. Analysts want SQL queries over their data.",
+  "イベントデータを継続的にIcebergに取り込み、SQLで集計します。",
+])("covers both a continuous event feed and a table query for %s", async query => {
+  const report = await recommend(query, []);
+  expect(report.inferred_capabilities).toEqual(expect.arrayContaining(["streaming-ingestion", "iceberg-analytics"]));
+  expect(report.options[0]?.products).toEqual(expect.arrayContaining(["basin-pipelines", "basin-sql", "basin-catalog", "r2"]));
+});
+
+it.each(["Query existing events in Iceberg with SQL.", "Icebergの既存のイベントをSQLで集計する。", "Icebergテーブルを集計したい。",
+  "Query the Iceberg tables.", "Analyze existing Iceberg tables.", "Run queries against an Iceberg table.",
+  "SQL over Iceberg tables of past ingestion events.", "過去の取り込みイベントのIcebergテーブルをSQLで集計。"])(
+  "leaves ingestion out of a read-only request for %s", async query => {
+    const report = await recommend(query, []);
+    expect(report.options.flatMap(o => o.products)).toContain("basin-sql");
+    expect(report.options.flatMap(o => o.products)).not.toContain("basin-pipelines");
+  });
+
+it("does not count a search query as a separate table reader", async () => {
+  const report = await recommend("Stream events into Iceberg. Our website also receives search queries.", []);
+  expect(report.inferred_capabilities).not.toContain("iceberg-analytics");
+  expect(report.options.flatMap(o => o.products)).not.toContain("basin-sql");
+});
+
+it.each(["Optional SQL queries.", "SQLでの集計は任意です。"])("keeps an optional reader separate from the ingestion job in %s", async extra => {
+  const query = "Stream event records into Iceberg. " + extra + " Users can send search queries to our site.";
+  const report = await recommend(query, []);
+  expect(report.options[0]?.products).toContain("basin-pipelines");
+  expect(report.options[0]?.products).not.toContain("basin-sql");
+  expect(report.options.flatMap(o => o.products)).toContain("basin-sql");
+  expect(report.inferred_capabilities).not.toContain("sql-relational");
+  const separate = await recommend(query + " Query Iceberg tables for another team.", []);
+  expect(separate.options[0]?.products).toEqual(expect.arrayContaining(["basin-pipelines", "basin-sql"]));
+});
+
+it.each([
+  ["自社の文書を検索しないといけない。", "managed-retrieval"],
+  ["イベントを継続的にIcebergに取り込まないといけない。", "streaming-ingestion"],
+])("keeps a Japanese obligation in %s", async (query, capability) => {
+  expect((await recommend(query, [])).inferred_capabilities).toContain(capability);
+});
+
+it.each([
+  "Stream event records into Iceberg. No SQL queries.",
+  "Stream event records into Iceberg. Do not query the Iceberg tables.",
+  "Stream event records into Iceberg. Do not run queries against an Iceberg table.",
+  "イベントを継続的にIcebergに取り込む。既存のIcebergテーブルを集計しない。",
+  "イベントを継続的にIcebergに取り込む。SQLでの集計は不要。",
+])("keeps a rejected reader out of a stream even when repeated in a role in %s", async query => {
+  for (const flags of [[], ["--roles", "query Iceberg tables"]]) {
+    const report = await recommend(query, flags);
+    expect(report.inferred_capabilities).not.toContain("iceberg-analytics");
+    expect(report.options.flatMap(o => o.products)).not.toContain("basin-sql");
+    expect(report.options[0]?.products).toContain("basin-pipelines");
+  }
+});
+
+it.each([
+  "Do not ingest events into Iceberg. Query the existing tables with SQL.",
+  "イベントを継続的にIcebergに取り込まない。既存テーブルだけをSQLで集計する。",
+])("keeps the table format after declining its writer in %s", async query => {
+  const report = await recommend(query, []);
+  expect(report.options[0]?.products).toEqual(expect.arrayContaining(["basin-sql", "basin-catalog", "r2"]));
+  expect(report.options.flatMap(o => o.products)).not.toContain("basin-pipelines");
+  expect(report.inferred_capabilities).not.toContain("sql-relational");
+});
+
+it("does not transfer a rejected write target to an unrelated SQL database", async () => {
+  const result = await recommend("Do not ingest events into Iceberg. We need a separate SQL database.", []);
+  expect(result.inferred_capabilities).toContain("sql-relational");
+  expect(result.inferred_capabilities).not.toContain("iceberg-analytics");
+  expect(result.options.flatMap(o => o.products)).not.toContain("basin-sql");
+});
+
+it.each(["Archive our internal manuals.", "自社の資料だけをバックアップしたい。", "Measure web search latency.",
+  "Search the web site for prices.", "Open web standards."])(
+  "does not infer retrieval from the subject alone in %s", async query => {
+    const report = await recommend(query, []);
+    expect(report.inferred_capabilities).not.toContain("managed-retrieval");
+    expect(report.inferred_capabilities).not.toContain("public-web-search");
+  });
 
 it("can still use a stateless page export when an interactive browser has been declined", async () => {
   const report = await recommend("No browser automation. Take a screenshot.", ["--roles", "browser automation,screenshot"]);

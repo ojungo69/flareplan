@@ -41,6 +41,10 @@ All notable changes to FlarePlan are recorded here. The format follows
 
 ### Fixed
 
+- Compare a public lookup with a private collection even when a gateway already performs a
+  separate job. Keep excluded operations out of the comparison when a shorter role repeats them.
+- Distinguish a continuous feed into Iceberg from an analysis of existing records. An optional
+  SQL reader can remain an alternative without becoming a required component.
 - `evidence.integrity` version 20 reports missing support for required integrations in a selected
   proposal. Reviewer judgments cannot rely on a retired fact or one set aside during source review.
 
