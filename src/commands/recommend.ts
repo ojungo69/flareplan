@@ -192,10 +192,11 @@ export const recommend: Command = (argv, ctx) => runCommand(ctx, "recommend", ar
   const role_searches = roleEvidence(searches, products, research.map(r => r.slug), terms.omit);
   const compared = compareDesigns(options, products, current, capabilities, {
     suppliedVectors: terms.suppliedVectors,
-    groups: role_searches.map(s => s.supported_by), ga: terms.ga, omit: terms.omit, partial: profile.project?.partial, unconfirmed: profile.project?.unconfirmed,
+    groups: role_searches.filter(s => !searches[s.index]!.terms.declinedModel).map(s => s.supported_by),
+    ga: terms.ga, omit: terms.omit, partial: profile.project?.partial, unconfirmed: profile.project?.unconfirmed,
   });
   const alternatives = compareRoles(compared, role_searches, {
-    leads, healthy: health.healthy, readings: research, requiredCount: capabilities.size,
+    leads, healthy: health.healthy, readings: research, required: capabilities,
     quotes: new Map(untrusted.map(u => [u.source, u.text])), searches,
   });
   // A role-based design might be the only one that combines these products.

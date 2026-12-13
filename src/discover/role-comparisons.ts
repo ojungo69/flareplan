@@ -1,7 +1,7 @@
 import { loadCatalog } from "./catalog.ts";
 import type { compareDesigns } from "./design-comparison.ts";
 import { directRoleMatcher, type recentOptions } from "./recent-options.ts";
-import { distinctAdditions, listingKey, matchingAdditions, type roleEvidence, type roleSearches } from "./role-search.ts";
+import { dependencies, distinctAdditions, listingKey, matchingAdditions, type roleEvidence, type roleSearches } from "./role-search.ts";
 
 type Alternatives = ReturnType<typeof compareDesigns>;
 type Roles = ReturnType<typeof roleEvidence>;
@@ -19,7 +19,7 @@ interface Context {
   readings: Reading[];
   quotes: Map<string, string>;
   searches: ReturnType<typeof roleSearches>;
-  requiredCount: number;
+  required: ReadonlySet<string>;
 }
 
 function appliesToJob(option: string | undefined, role: Roles[number], searches: Context["searches"]) {
@@ -67,10 +67,18 @@ function referenceFor(baseline: Reference, options: Reference[]) {
 }
 
 /** Preserve any component still needed by a different job, including shared stores and intermediaries. */
-function keepProducts(reference: Reference | undefined, roles: Roles, index: number) {
+function keepProducts(reference: Reference | undefined, roles: Roles, focus: Roles[number], required: ReadonlySet<string>) {
   if (!reference) return [];
-  const retained = new Set(roles.filter(r => r.index !== index && reference.mapped_role_indexes.includes(r.index))
+  const retained = new Set(roles.filter(r => r.index !== focus.index && reference.mapped_role_indexes.includes(r.index))
     .flatMap(r => [...r.supported_by, ...r.required_products]));
+  // The supplied roles can omit a capability present in the goal or in a recorded requirement.
+  const other = new Set(required);
+  for (const capability of focus.inferred_capabilities) other.delete(capability);
+  const needs = dependencies(other);
+  for (const { slug, capabilities } of reference.roles) {
+    if (capabilities.some(cap => other.has(cap)) ||
+        needs.some(dep => dep.product === slug && capabilities.includes(dep.capability))) retained.add(slug);
+  }
   return reference.products.filter(id => retained.has(id));
 }
 
@@ -105,7 +113,7 @@ function comparisons(roles: Roles, reference: Reference | undefined, current: st
   return roles.flatMap(role => {
     const { terms, new_listings } = context.searches[role.index]!;
     const { omit } = terms;
-    if (terms.declinedEmbedding || excluded(role, omit)) return [];
+    if (terms.declinedEmbedding || terms.declinedModel || excluded(role, omit)) return [];
     const supported_alternatives = role.supported_by.filter(id => !inReference(id));
     const fresh = distinctAdditions(new_listings, known);
     const announcement_refs = leads.filter(lead => lead.direct_role_indexes.includes(role.index) &&
@@ -116,7 +124,7 @@ function comparisons(roles: Roles, reference: Reference | undefined, current: st
       role_index: role.index, reference: reference?.id ?? null,
       other_role_indexes: roles.filter(r => r.index !== role.index).map(r => r.index),
       reference_products: role.supported_by.filter(inReference),
-      keep_products: keepProducts(reference, roles, role.index),
+      keep_products: keepProducts(reference, roles, role, context.required),
       supported_alternatives, listing_candidates: matchingAdditions(fresh, healthy),
       announcement_refs, documentation_matches, fit: "not_assessed",
     }];
@@ -125,7 +133,7 @@ function comparisons(roles: Roles, reference: Reference | undefined, current: st
 
 /** Compare one job at a time. Listing and article matches never add a product to a design. */
 export function compareRoles(designs: Alternatives, roles: Roles, context: Context) {
-  const multiple = roles.length > 1 || context.requiredCount > 1;
+  const multiple = roles.length > 1 || context.required.size > 1;
   if (!roles.length) return { ...designs, options: ordered(designs.options, multiple), role_comparisons: [] };
   const baseline = mapRoles(designs.baseline, roles, context.searches);
   const options = ordered(designs.options.map(o => mapRoles(o, roles, context.searches, o.id)), multiple);

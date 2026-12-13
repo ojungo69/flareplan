@@ -7,8 +7,12 @@ const target = "(?:(?:the|some|all) )?(?:(?:original|other|incoming|stored|uploa
 const operation = `(?:image (?:transformations?|resizing|cropping)|${verb}(?: ${target})?)`;
 const action = "(?:リサイズ|画像変換|変換|トリミング|縮小|圧縮)";
 const decline = "[はがをも]?(?:不要|禁止|不可|しない|しません|せず|する必要はありません)";
+// A second verb may take an unrelated object, such as a receipt or a manifest.
+const transferred = "(?:them|it|(?:the )?(?:(?:resized|processed|converted|transformed) )?(?:images?|photos?|thumbnails?|copies|copy|results?|versions?))";
+const sameTarget = String.raw`(?=$|[,;:]| (?:${transferred}|to|in|into|on|at|and)\b)`;
+const storageTime = "(?:before|during|on|at) (?:upload|storage|ingest|(?:uploading|storing|saving|writing)" + sameTarget + ")";
 const directions = [
-  ["upload", "(?:before|during|on|at) (?:upload(?:ing)?|storage|storing|saving|writing|ingest)", "(?:保存前|アップロード前|アップロード時)"],
+  ["upload", storageTime, "(?:保存前|アップロード前|アップロード時)"],
   ["delivery", "(?:on demand|(?:at|on|during) delivery)", "(?:配信時|表示時|リクエスト時)"],
 ] as const;
 const exclusions = directions.map(([flow, english, japanese]) => ({
@@ -23,9 +27,10 @@ function englishOrder(timing: string, other: string) {
   const transform = operation + "(?: from (?:the )?(?:stored )?originals?)?";
   // A second timing phrase may share the verb, but a new action starts its own clause.
   const coordinated = `${other},? and (?:${target} )?${timing}`;
-  return new RegExp(String.raw`(?:\b${transform} (?:${timing}|${coordinated})|^\s*${timing},? ${operation})\b`);
+  return new RegExp(String.raw`(?:\b${transform},? (?:${timing}|${coordinated})|^ *${timing},? ${operation})\b`);
 }
-const beforeUpload = englishOrder("(?:" + directions[0][1] + "|(?:and )?then (?:upload|store|save))", directions[1][1]);
+const transfer = "(?:and )?then (?:upload|store|save)" + sameTarget;
+const beforeUpload = englishOrder("(?:" + directions[0][1] + "|" + transfer + ")", directions[1][1]);
 const atDelivery = englishOrder(directions[1][1], directions[0][1]);
 const japaneseOrder = (first: string, other: string) => new RegExp(first + "(?:と" + other + ")?(?:には?|の)?(?:画像を)?" + action);
 const beforeUploadJa = japaneseOrder(directions[0][2], directions[1][2]);
@@ -43,12 +48,15 @@ export function maskImageExclusions(text: string, excluded: Set<string>) {
   return masked.replace(/\b(?:without|avoid) transforming them\b/g, maskAll);
 }
 
-function deliveryStep(sentence: string, beforeStorage: boolean) {
+const usingOriginal = new RegExp(String.raw`\b(?:${operation}|thumbnails?) from (?:the )?(?:stored )?originals?\b`);
+const usingOriginalJa = /(?:保存済みの?(?:原本|画像|写真)(?:を|から)|原本から)(?:直接|取得して|読み込んで)?(?:リサイズ|変換|縮小|圧縮|サムネイル)/;
+const nextTransform = new RegExp(String.raw`[,;、]| (?:and|then|also|while|but) (?=${verb}\b)`);
+
+function deliveryStep(sentence: string) {
   if (atDelivery.test(sentence) || atDeliveryJa.test(sentence)) return true;
-  if (beforeStorage) return false;
-  // Keeping an original after processing an upload says nothing about transforming it again.
-  return /\bfrom (?:the )?(?:stored )?originals?\b/.test(sentence) ||
-    /(?:保存済みの?(?:原本|画像|写真)(?:を|から)|原本から)(?:直接|取得して|読み込んで)?(?:リサイズ|変換|縮小|圧縮|サムネイル)/.test(sentence);
+  // An original may be the input to a separate transform. Retention alone is not a delivery step.
+  return sentence.split(nextTransform).some(step =>
+    (usingOriginal.test(step) || usingOriginalJa.test(step)) && !uploadStep(step));
 }
 
 function uploadStep(sentence: string) {
@@ -64,9 +72,8 @@ export function imageFlow(text: string): Timing {
     if (!/images?|photos?|jpeg|webp|thumbnails?|画像|写真|リサイズ|サムネイル/.test(sentence)) continue;
     if (!/resiz|transform|optimiz|crop|thumbnail|リサイズ|変換|縮小|圧縮|サムネイル/.test(sentence)) continue;
     if (/time to be determined|timing.{0,18}(?:open|unknown|undecided|tbd)|(?:時期|タイミング|処理順).{0,8}(?:未定|未確定|未決定)/.test(sentence)) undecided = true;
-    const beforeStorage = uploadStep(sentence);
-    if (beforeStorage) flows.add("upload");
-    if (deliveryStep(sentence, beforeStorage)) flows.add("delivery");
+    if (uploadStep(sentence)) flows.add("upload");
+    if (deliveryStep(sentence)) flows.add("delivery");
   }
   return { directions: [...flows], undecided };
 }

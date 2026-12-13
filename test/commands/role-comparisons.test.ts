@@ -47,6 +47,42 @@ it("keeps a comparison against an already sufficient stack and changes one role 
   }]);
 });
 
+it.each([
+  ["Store build outputs in object storage.", "sandbox,r2,kv", ["r2"]],
+  ["Store objects in R2 and record each shipment in a SQL database.", "sandbox,r2,d1,kv", ["r2", "d1"]],
+  ["バックアップを R2 に保存する。", "kv,r2,sandbox", ["r2"]],
+  ["Keep our SQL database.", "kv,d1,sandbox", ["d1"]],
+  ["Send a message on object creation.", "d1,r2,queues,sandbox", ["r2", "queues"]],
+  ["Query Iceberg tables using SQL.", "sandbox,basin-sql,basin-catalog,r2,kv", ["basin-sql", "basin-catalog", "r2"]],
+] as const)("preserves work specified only by the original goal for %s", async (query, stack, keep) => {
+  const result = await check("isolated code execution", query, "--current", stack, "--workers-plan", "paid");
+  expect(result.role_comparisons).toMatchObject([{
+    role_index: 0, reference: "baseline", other_role_indexes: [], reference_products: ["sandbox"],
+    keep_products: [...keep], supported_alternatives: ["dynamic-workers"],
+  }]);
+});
+
+it("retains an evidenced storage prerequisite when a separate catalog is still missing", async () => {
+  const data = await check("isolated code execution", "Query Iceberg tables using SQL and keep our SQL database.",
+    "--current", "sandbox,basin-sql,r2,d1,kv");
+  expect(data.baseline).toMatchObject({ unmapped: ["iceberg-analytics"] });
+  expect(data.role_comparisons).toMatchObject([{ reference: "baseline", keep_products: ["basin-sql", "r2", "d1"] }]);
+});
+
+it.each(["Do not store objects in R2.", "R2 に保存しない。", "An R2 team has examples."])(
+  "does not require storage based on a product mention alone in %s", async query => {
+    const data = await check("isolated code execution", query, "--current", "sandbox,r2,kv");
+    expect(data.inferred_capabilities).not.toContain("object-storage");
+    expect(data.role_comparisons).toMatchObject([{ keep_products: [] }]);
+  });
+
+it("preserves work in the original request when the comparison starts with a proposed design", async () => {
+  const result = await check("isolated code execution", "Keep the files in Git repositories.", "--workers-plan", "paid");
+  expect(result.role_comparisons).toMatchObject([{
+    role_index: 0, reference: "complementary-roles", keep_products: ["artifacts"],
+  }]);
+});
+
 it("retains shared products and required intermediaries when investigating a different implementation", async () => {
   const result = await check("object event notifications,isolated code execution,object storage", "Independent tasks",
     "--current", "sandbox", "--workers-plan", "paid");
@@ -150,6 +186,117 @@ it.each([
 });
 
 it.each([
+  "Route language model requests across providers. Summarize support tickets.",
+  "Route language model requests across providers and translate the replies.",
+  "Use LLM routing and generate text for each accepted request.",
+  "Use an AI gateway to route language model requests. Classify new tickets.",
+  "Use LLM routing and email summarization.",
+  "Route model requests and translate the customer feedback.",
+  "言語モデルのリクエストを振り分け、届いたメッセージを要約する。",
+  "言語モデルのリクエストを振り分け、届いたメッセージを分類する。",
+  "言語モデルのルーティングと文章の翻訳が必要です。",
+])("preserves explicit inference work alongside model routing for %s", async query => {
+  const result = await check("", query, "--workers-plan", "paid");
+  expect(result.inferred_capabilities).toEqual(expect.arrayContaining(["ai-inference", "model-gateway"]));
+  expect(result.options).toContainEqual(expect.objectContaining({
+    products: expect.arrayContaining(["ai-gateway", "workers-ai"]), unmapped: [], fit: "not_assessed",
+  }));
+});
+
+it.each([
+  "Route language model requests across providers.",
+  "Only add LLM routing for our existing providers.",
+  "Route model requests to our existing chatbot provider.",
+  "Route model requests to our existing image generation provider.",
+  "Route model requests. Our chatbot provider already runs inference.",
+  "Route model requests. Our existing provider already handles translation.",
+  "Route model requests. No need for inference.",
+  "Use LLM routing. Do not run inference.",
+  "Route model requests. No new model inference.",
+  "Route model requests. Our existing provider summarizes the messages.",
+  "Route model requests to our existing translation provider. No new model inference.",
+  "Route model requests. No new model inference. Use our existing provider for translation.",
+  "Route model requests to our existing translation provider.",
+  "Route model requests. Use our existing provider for translation.",
+  "Route model requests to our summarization service.",
+  "言語モデルのリクエストを既存の翻訳サービスに振り分ける。推論は不要。",
+  "言語モデルのリクエストを既存の翻訳サービスに振り分ける。",
+  "言語モデルのルーティングだけ。推論は不要です。",
+  "言語モデルのリクエストを振り分け、要約は既存サービスが処理します。",
+  "言語モデルのルーティング。既存のモデルで翻訳済みです。",
+  "言語モデルのリクエストを既存のチャットボット事業者に振り分ける。",
+  "言語モデルのリクエストを振り分ける。",
+  "Route language model requests across providers. Do not summarize or translate.",
+  "AI request logging for our existing model. No need to generate text.",
+  "LLM のルーティング。要約は不要です。",
+  "言語モデルのリクエストを振り分ける。翻訳しない。",
+])("does not require a second model provider for routing alone in %s", async query => {
+  const result = await check("", query);
+  expect(result.inferred_capabilities).not.toContain("ai-inference");
+  expect(result.options.every(o => !o.products.includes("workers-ai"))).toBe(true);
+});
+
+it.each([
+  ["届いたメッセージを要約する。", false],
+  ["届いたメッセージを分類する。", false],
+  ["メッセージの翻訳をしたい。", false],
+  ["キューから受け取ったメッセージを要約する。", true],
+  ["メッセージを要約する。別のジョブは非同期で処理する。", true],
+])("separates the message content from the delivery method for %s", async (goal, queued) => {
+  const result = await check("", goal);
+  expect(result.inferred_capabilities).toContain("ai-inference");
+  expect(result.inferred_capabilities.includes("async-messaging")).toBe(queued);
+});
+
+it.each([
+  ["Route language model requests. Do not summarize or translate.", "summarize messages"],
+  ["Route language model requests. Do not summarize or translate.", "translate messages"],
+  ["Route model requests. No new model inference.", "language model inference"],
+  ["Route model requests. No new model inference.", "translate messages"],
+  ["Route model requests. No new model inference.", "generate text embeddings"],
+  ["Route model requests to our existing translation provider.", "translate messages"],
+  ["言語モデルのルーティング。推論は不要です。", "メッセージを要約する"],
+  ["言語モデルのリクエストを振り分ける。要約は既存サービスが処理します。", "メッセージを要約する"],
+  ["言語モデルのルーティング。メッセージを要約しない。", "メッセージを要約する"],
+])("does not let an extra role reinstate an excluded inference task in %s", async (query, task) => {
+  const result = await check("language model routing," + task, query);
+  expect(result.inferred_capabilities).toEqual(["model-gateway"]);
+  expect(result.options[0]).toMatchObject({ products: ["ai-gateway"], unmapped_role_indexes: [1] });
+});
+
+it("keeps an independent translation task after declining summaries", async () => {
+  const data = await check("language model routing,summarize support tickets,translate replies",
+    "Route model requests. Do not summarize. Translate replies.");
+  expect(data.options.find(o => o.id === "complementary-roles")).toMatchObject({ products: expect.arrayContaining(["ai-gateway", "workers-ai"]),
+    mapped_role_indexes: [0, 2], unmapped_role_indexes: [1] });
+  expect(data.options[0]?.id).not.toBe("complementary-roles");
+});
+
+it("does not treat an unknown job as an explicitly declined operation", async () => {
+  const data = await check("language model routing,unfamiliar task,translate replies",
+    "Route model requests. Do not summarize. Translate replies.");
+  expect(data.options.some(o => o.id === "complementary-roles")).toBe(false);
+});
+
+it.each([
+  "Use LLM routing. Our existing provider handles translation. Summarize customer messages.",
+  "Use LLM routing. Our existing provider runs inference. Also classify new messages.",
+  "Route model requests to an existing translation service. Summarize customer messages.",
+  "言語モデルのルーティング。要約は既存サービスが処理します。別途メッセージを翻訳する。",
+])("keeps the independently requested operation in %s", async query => {
+  const data = await check("", query);
+  expect(data.options[0]).toMatchObject({ products: expect.arrayContaining(["ai-gateway", "workers-ai"]) });
+});
+
+it("keeps vector search without a new provider when inference is expressly declined", async () => {
+  const data = await check("vector similarity search,generate text embeddings",
+    "Search an index by vector similarity. Do not run model inference.");
+  expect(data.inferred_capabilities).not.toContain("ai-inference");
+  expect(data.options.some(o => o.products.includes("workers-ai"))).toBe(false);
+  expect(data.options.some(o => o.products.includes("vectorize"))).toBe(true);
+});
+
+it.each([
   "The other team has many examples for D1. Monitor HTTP health checks for failover and recover traffic automatically.",
   "HTTP監視により予備サーバーに切り替え、復旧したら戻します。D1やKVの社内事例があります。",
 ])("does not join an unrelated product name to an origin recovery request in %s", async goal => {
@@ -206,6 +353,8 @@ it.each([
   ["We already have precomputed embeddings. Do not generate embeddings.", ""],
   ["既存の埋め込みを使って類似検索したい。埋め込みの生成は不要。", "vector similarity search"],
   ["Use precomputed embeddings. No need to generate embeddings.", "vector similarity search,run text embedding inference"],
+  ["Use precomputed embeddings. Do not generate embeddings. Search by vector similarity.", "language model for text embedding inference,vector similarity search"],
+  ["Use precomputed embeddings instead of generating more.", "vector similarity search,LLM to generate text embeddings"],
 ])("does not bring back inference through a shorter role for %s", async (query, roles) => {
   const result = await check(roles, query);
   if (roles) expect(result.options.some(o => o.products.includes("vectorize"))).toBe(true);
@@ -229,6 +378,13 @@ it("does not turn existing embeddings into an inference requirement", async () =
   expect(result.inferred_capabilities).toContain("vector-similarity-search");
   expect(result.inferred_capabilities).not.toContain("ai-inference");
   expect(result.options.some(o => o.products.includes("workers-ai"))).toBe(false);
+});
+
+it("removes a declined embedding model without losing independent summarization in the same role", async () => {
+  const data = await check("language model for text embedding inference and summarize results,vector similarity search",
+    "Use precomputed embeddings. Do not generate embeddings. Search by vector similarity.");
+  expect(data.inferred_capabilities).toContain("ai-inference");
+  expect(data.facts.some(f => f.id === "SF-vectorize-workers-ai-example")).toBe(false);
 });
 
 it("keeps independent summarization without using an embedding-generation example", async () => {
@@ -301,6 +457,33 @@ it("does not move an externally handled form onto a familiar Pages deployment", 
 });
 
 it.each([
+  "Our existing backend handles our forms for billing. Handle signup forms with Pages and prevent form spam.",
+  "Our existing backend handles billing forms and Pages handles signup forms.",
+  "The existing backend handles billing forms and we handle contact forms on Pages.",
+  "Handle signup forms with Pages and prevent form spam. Our existing backend handles billing forms.",
+  "Keep billing forms on the existing backend, but handle registration forms on Pages.",
+  "請求フォームの送信先は外部バックエンドです。登録フォームは Pages で処理し自動登録を防ぎます。",
+])("keeps a Pages handler for a different form in %s", async query => {
+  const data = await check("serverless form handler,form spam", query, "--current", "pages");
+  expect(data.options[0]).toMatchObject({ id: "pages-form-check", mapped_role_indexes: [0, 1],
+    example_fact_ids: ["SF-pages-turnstile-example"] });
+});
+
+it("maps named form roles to the matching handlers only", async () => {
+  const data = await check("billing form handler,signup form handler,form spam",
+    "Our existing backend handles billing forms. Handle signup forms on Pages.", "--current", "pages");
+  expect(data.options.find(o => o.id === "pages-form-check")).toMatchObject({
+    mapped_role_indexes: [1, 2], unmapped_role_indexes: [0],
+  });
+});
+
+it("does not infer a second form from the name of an external form or a generic Pages role", async () => {
+  const data = await check("handle form submissions on Pages,form spam",
+    "Our existing backend handles signup forms. We have a Pages site.", "--current", "pages");
+  expect(data.options.some(o => o.products.includes("pages"))).toBe(false);
+});
+
+it.each([
   "Our existing Pages site must handle form submissions on Pages and stop form spam. We have no external backend.",
   "Use a serverless form handler on Pages without an existing backend.",
   "Another product has a separate backend. Keep form handling with the current static site.",
@@ -309,6 +492,10 @@ it.each([
   "The existing backend handles billing. Our Pages site needs the form handler.",
   "外部のバックエンドはありません。既存の Pages でフォームを処理して自動登録を防ぎたい。",
   "既存の Pages でフォームを処理したい。外部のバックエンドは請求書の発行専用です。",
+  "Our existing backend handles billing and a worker handles form submissions.",
+  "フォームの送信先は外部バックエンドではありません。Pages で登録を受け付けます。",
+  "外部バックエンドで登録フォームを処理しません。Pages で受け付けます。",
+  "The existing backend handles unrelated invoices. Handle our signup forms on Pages.",
 ])("keeps Pages in scope if another backend is absent or unrelated for %s", async query => {
   const result = await check("handle form submissions on Pages,form spam", query, "--current", "pages");
   expect(result.options[0]).toMatchObject({
@@ -328,10 +515,27 @@ it.each([
   "The form handler is on our existing backend.",
   "フォームの送信先は外部のバックエンドです。",
   "送信されたフォームは外部バックエンドで処理します。",
+  "フォームの送信先は外部バックエンドですが、画像は保存しません。",
+  "外部バックエンドで登録フォームを処理します。",
+  "既存のバックエンドが問い合わせフォームを受け付けます。自動登録を防ぎます。",
+  "Our existing backend processes our signup forms. Prevent form spam.",
+  "The existing backend handles our customer feedback forms. Block automated submissions.",
+  "Keep the existing backend for contact forms.",
+  "Our existing backend accepts our login form, but no uploads are required.",
+  "Our signup forms stay on the existing backend. Another service hosts the Pages website.",
 ])("honors a form handler kept elsewhere for %s", async query => {
   const result = await check("serverless form handler,form spam", query, "--current", "pages");
   expect(result.options.some(o => o.products.includes("pages"))).toBe(false);
   expect(result.options.some(o => o.products.includes("turnstile"))).toBe(true);
+});
+
+it.each([
+  "Our existing backend handles signup forms. Do not handle billing forms on Pages.",
+  "Our existing backend accepts contact forms. Pages displays a form guide.",
+  "Our existing backend handles all forms. We use Pages for static content.",
+])("does not invent a Pages form requirement for %s", async query => {
+  const result = await check("serverless form handler,form spam", query, "--current", "pages");
+  expect(result.options.some(o => o.products.includes("pages"))).toBe(false);
 });
 
 it.each([
@@ -458,6 +662,8 @@ it.each([
   "Load JavaScript at runtime for a separate job.",
   "Independently load code at runtime.",
   "別のジョブとして JavaScript を実行時に読み込む。",
+  "ビルドにはシェルを使う。別のジョブとして Worker を実行時に読み込む。",
+  "別の処理で実行時にWorkerを読み込みます。",
 ])("keeps a clearly independent execution job in the original request for %s", async goal => {
   const result = await check("isolated shell execution", goal, "--workers-plan", "paid");
   expect(result.options[0]).toMatchObject({
@@ -516,6 +722,10 @@ it.each([
   "Resize images on demand and before upload.",
   "Resize some original images before upload and other images on delivery.",
   "Resize some images on delivery and other images before storage.",
+  "Resize images on demand and then upload them to R2.",
+  "Resize images before upload and resize other images from stored originals.",
+  "Resize images from stored originals, then resize other photos before upload.",
+  "画像を保存前にリサイズし、別の保存済みの原本をリサイズして配信する。",
   "画像を保存前と配信時にリサイズする。",
   "画像を配信時とアップロード前に変換する。",
 ])("connects two times to one image operation in %s", async query => {
@@ -549,6 +759,7 @@ it("a role cannot undo an explicit timing exclusion", async () => {
 
 it.each([
   "Do not transform images. Store original images.",
+  "Do not resize images. Store the manifest.",
   "Store original photos without transforming them.",
   "No image transformations. Store originals.",
   "画像を変換しません。元画像を保存する。",
@@ -563,10 +774,14 @@ it.each([
 it.each([
   "Resize images before upload and keep stored originals in R2.",
   "Resize original images before upload.",
+  "Resize images before upload, then sign a receipt from stored originals.",
+  "Resize images and then save them to R2.",
+  "Resize images, then upload the resized images to R2.",
   "Resize photos before storing them in R2.",
   "Before uploading, resize images.",
   "Resize images and then upload them to the bucket.",
   "Resize original images and save only the resized copy in R2.",
+  "Resize images then store the resized images in the bucket.",
   "Resize images from originals before upload.",
   "画像をリサイズしてから保存する。保存済みの原本も維持する。",
   "画像をアップロード前にリサイズし、保存済みの原本を残す。",
@@ -579,12 +794,30 @@ it.each([
 
 it.each([
   "Resize images from stored originals.",
+  "Generate thumbnails from the originals.",
+  "Resize images on demand and then upload the manifest.",
+  "Resize images on demand and then save the manifest.",
+  "Resize images on demand and then store the job receipt.",
+  "Resize images on demand and then upload metadata.",
+  "Resize images on demand and then store the manifest in R2.",
+  "Resize images on demand and then upload an invoice.",
+  "Resize images on demand before uploading a manifest to storage.",
   "Resize images from originals in the bucket.",
   "保存済みの原本をリサイズして配信する。",
 ])("retains the use of an original as the actual source in %s", async query => {
   const result = await check("object storage,image transformation", query, "--current", "r2");
   expect(result.options[0]?.id).toBe("image-variants");
   expect(result.facts.some(f => f.id === "SF-r2-images-upload-example")).toBe(false);
+});
+
+it.each([
+  "Resize images before uploading the invoice.",
+  "Resize images before saving the job receipt.",
+  "Resize images then store the manifest.",
+])("does not infer storage order from an unrelated object in %s", async query => {
+  const data = await check("object storage,image transformation", query, "--current", "r2");
+  expect(data.options[0]?.id).toBe("image-processing");
+  expect(data.facts.some(f => f.id.startsWith("SF-r2-images-"))).toBe(false);
 });
 
 it.each([

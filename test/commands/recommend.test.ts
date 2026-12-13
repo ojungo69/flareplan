@@ -142,6 +142,18 @@ it("uses an existing requirement, suppresses its private prose and keeps externa
   expect(await readdir(join(dir, ".flareplan"))).toEqual(["inputs"]);
 });
 
+it("holds onto a stored requirement's capability even when no phrase restates it", async () => {
+  const reqs = join(dir, ".flareplan", "inputs", "requirements");
+  await mkdir(reqs, { recursive: true });
+  await writeFile(join(reqs, "records.yaml"), JSON.stringify({
+    key: "records", title: "Retain files", statement: "Keep the original records", capabilities: ["object-storage"], priority: "must", semantics: {},
+  }));
+  const { env, result } = await run(["--requirement", "REQ-records", "--roles", "isolated code execution",
+    "--current", "sandbox,r2,kv", "--workers-plan", "paid", "--offline"]);
+  expect(env.errors).toEqual([]);
+  expect(result).toMatchObject({ role_comparisons: [{ reference: "baseline", keep_products: ["r2"] }] });
+});
+
 it("exposes incomplete configuration and refuses to infer deployment from just one environment", async () => {
   await writeFile(join(dir, "wrangler.json"), JSON.stringify({ name: "worker", main: "index.js",
     r2_buckets: [{ binding: "EXAMPLE", bucket_name: "assets" }], env: { preview: {} } }));

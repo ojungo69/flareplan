@@ -250,8 +250,9 @@ shell, the script-only alternative cannot satisfy it. Confirm any required Git i
 
 - `reference` is `baseline`, an option ID, or `null` if no design maps a role. Look at the reference's
   own gaps, plan changes and release restrictions. `reference_products` identifies candidates for the
-  selected job in that design. `keep_products` preserves components mapped to `other_role_indexes` and
-  their dependencies. A component needed for both jobs can appear in both lists.
+  selected job in that design. `keep_products` preserves components mapped to `other_role_indexes`,
+  capabilities in the original goal or stored requirement, and their dependencies. A component needed
+  for both jobs can appear in both lists.
 - `supported_alternatives` have individual feature citations. Look up their scope, freshness, plan,
   stage and prerequisites. Check the proposed combination independently. A recorded role match can be
   partial, and a packaged citation cannot confirm a deployment.
@@ -261,9 +262,15 @@ shell, the script-only alternative cannot satisfy it. Confirm any required Git i
   `announcement_refs` points to matching terms in `emerging.leads` by `ref`. These three fields supply
   research leads. A primary source and an integration check are still needed.
 
-When the agent supplied multiple jobs, the tool brings jointly mapped designs forward unless a known
+When the request or roles identify multiple jobs, the tool brings jointly mapped designs forward unless a known
 plan change, extra purchase or release-stage conflict blocks that promotion. The order gives a reading
 sequence. Plan limits, unverified stages, missing roles and project fit remain separate.
+
+Check each role against the original request. Name separate form handlers and state which provider already
+performs an operation. For example, if the existing provider translates tickets and the new job is routing,
+ask for model routing. Include a separate translation role only if the project needs a new translator.
+An explicitly declined model operation can remain in `unmapped_role_indexes` even when the other jobs have
+a joint option. Natural-language matching is approximate. Clarify ambiguous wording before proposing a change.
 
 The advice tool considers the most recent 50 Wrangler release entries, the Blog and Developer Changelog
 windows, and shows up to two matches per source. It searches the original goal and each job separately.
