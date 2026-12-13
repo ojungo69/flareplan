@@ -16,19 +16,27 @@ type Reading = {
 interface Context {
   leads: Leads;
   healthy: boolean;
-  omit: Set<string>;
   readings: Reading[];
   quotes: Map<string, string>;
   searches: ReturnType<typeof roleSearches>;
   requiredCount: number;
 }
 
-function mapRoles<T extends Path>(path: T, roles: Roles) {
+function appliesToJob(option: string | undefined, role: Roles[number], searches: Context["searches"]) {
+  if (!role.inferred_capabilities.includes("image-transformation")) return true;
+  const flow = searches[role.index]!.terms.imageFlow;
+  if (!flow) return true;
+  if (option === "image-ingest") return flow === "upload";
+  if (option === "image-variants") return flow === "delivery";
+  return option !== "image-processing";
+}
+
+function mapRoles<T extends Path>(path: T, roles: Roles, searches: Context["searches"], option?: string) {
   const has = (id: string) => path.products.includes(id);
   const mapped_role_indexes: number[] = [];
   const unmapped_role_indexes: number[] = [];
   for (const role of roles) {
-    const mapped = role.supported_by.some(has) && role.required_products.every(has);
+    const mapped = role.supported_by.some(has) && role.required_products.every(has) && appliesToJob(option, role, searches);
     (mapped ? mapped_role_indexes : unmapped_role_indexes).push(role.index);
   }
   return { ...path, mapped_role_indexes, unmapped_role_indexes };
@@ -58,9 +66,9 @@ function referenceFor(baseline: Reference, options: Reference[]) {
 /** Preserve any component still needed by a different job, including shared stores and intermediaries. */
 function keepProducts(reference: Reference | undefined, roles: Roles, index: number) {
   if (!reference) return [];
-  const retained = roles.filter(r => r.index !== index && reference.mapped_role_indexes.includes(r.index))
-    .flatMap(r => [...r.supported_by, ...r.required_products]);
-  return reference.products.filter(id => retained.includes(id));
+  const retained = new Set(roles.filter(r => r.index !== index && reference.mapped_role_indexes.includes(r.index))
+    .flatMap(r => [...r.supported_by, ...r.required_products]));
+  return reference.products.filter(id => retained.has(id));
 }
 
 // A role phrase cannot override an explicit exclusion, even before a new listing has capability claims.
@@ -88,13 +96,15 @@ function documents(role: Roles[number], context: Context, known: string[]) {
 }
 
 function comparisons(roles: Roles, reference: Reference | undefined, current: string[], context: Context) {
-  const { leads, healthy, omit } = context;
+  const { leads, healthy } = context;
   const inReference = (id: string) => reference?.products.includes(id) ?? false;
   const known = [...current, ...reference?.products ?? []];
   return roles.flatMap(role => {
-    if (context.searches[role.index]!.terms.declinedEmbedding || excluded(role, omit)) return [];
+    const { terms, new_listings } = context.searches[role.index]!;
+    const { omit } = terms;
+    if (terms.declinedEmbedding || excluded(role, omit)) return [];
     const supported_alternatives = role.supported_by.filter(id => !inReference(id));
-    const fresh = distinctAdditions(context.searches[role.index]!.new_listings, known);
+    const fresh = distinctAdditions(new_listings, known);
     const announcement_refs = leads.filter(lead => lead.direct_role_indexes.includes(role.index) &&
       !lead.product_ids.some(id => omit.has(id))).map(lead => lead.ref);
     const documentation_matches = documents(role, context, known);
@@ -114,8 +124,8 @@ function comparisons(roles: Roles, reference: Reference | undefined, current: st
 export function compareRoles(designs: Alternatives, roles: Roles, context: Context) {
   const multiple = roles.length > 1 || context.requiredCount > 1;
   if (!roles.length) return { ...designs, options: ordered(designs.options, multiple), role_comparisons: [] };
-  const baseline = mapRoles(designs.baseline, roles);
-  const options = ordered(designs.options.map(o => mapRoles(o, roles)), multiple);
+  const baseline = mapRoles(designs.baseline, roles, context.searches);
+  const options = ordered(designs.options.map(o => mapRoles(o, roles, context.searches, o.id)), multiple);
   if (options.some(o => o.id === "existing-authority")) return { baseline, options, role_comparisons: [] };
   const reference = referenceFor({ ...baseline, id: "baseline" }, options);
   return { baseline, options, role_comparisons: comparisons(roles, reference, baseline.products, context) };

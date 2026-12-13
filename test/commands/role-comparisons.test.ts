@@ -295,6 +295,28 @@ it("respects the shell in a supplied role when proposing execution options for t
 });
 
 it.each([
+  ["Two independent jobs", "workers at runtime,isolated shell execution"],
+  ["Two independent jobs", "isolated shell execution,workers at runtime"],
+  ["ビルドにはシェルを使い、別に Worker を動的に読み込みたい。", "isolated shell execution,dynamic worker loading"],
+])("keeps a runtime-loaded Worker available for another job in %s (%s)", async (query, roles) => {
+  const result = await check(roles, query, "--workers-plan", "paid");
+  const runtime = { supported_by: ["dynamic-workers"] };
+  const shell = { supported_by: ["sandbox"], candidates: expect.not.arrayContaining(["dynamic-workers"]) };
+  expect(result).toMatchObject({ role_searches: roles.startsWith("isolated") ? [shell, runtime] : [runtime, shell] });
+  expect(result.options[0]).toMatchObject({
+    products: expect.arrayContaining(["dynamic-workers", "sandbox"]), mapped_role_indexes: [0, 1],
+    unmapped: [], unmapped_role_indexes: [], fit: "not_assessed",
+  });
+  expect(result.options[0]).not.toHaveProperty("example_fact_ids");
+});
+
+it("keeps a shell constraint on the only execution job when another role just stores data", async () => {
+  const result = await check("isolated execution,object storage", "Run a Linux build in a shell and keep its output.");
+  expect(result.options.some(o => o.products.includes("dynamic-workers"))).toBe(false);
+  expect(result).toMatchObject({ role_searches: [{ supported_by: ["sandbox"] }, { supported_by: ["r2"] }] });
+});
+
+it.each([
   ["background job queue,browser screenshots", "Run the job later", "queues-browser-run"],
   ["private object storage,image resizing", "Resize images from originals in the bucket", "r2-images-delivery"],
   ["Workers at runtime,durable multi-step workflow", "Run a different JavaScript workflow per customer", "dynamic-workflows"],
@@ -315,6 +337,9 @@ it.each([
 it.each([
   "Run a different JavaScript workflow loaded at runtime per tenant and resume after approval.",
   "テナント別の JavaScript を実行時に読み込み、各ワークフローを承認後に再開する。",
+  "Load code at runtime and resume after waiting for approval.",
+  "Load the code at runtime then wait for approval.",
+  "実行時にコードを読み込み、承認後に処理を再開する。",
 ])("distinguishes per-tenant durable code from a fixed automation for %s", async goal => {
   const result = await check("", goal, "--workers-plan", "free");
   expect(result.options[0]).toMatchObject({
@@ -330,6 +355,8 @@ it.each([
   "Use Dynamic Workers for a workflow that must run a Linux shell.",
   "Use dynamic workers for workflows on Linux from a shell.",
   "Load a CSV file at runtime in a JavaScript workflow.",
+  "Load code at runtime and run a shell workflow.",
+  "実行時に画像を読み込んでワークフローを再開する。",
   "The JavaScript Workflow loads a CSV file at runtime.",
 ])("avoids a runtime workflow when it would not help with %s", async goal => {
   const data = await check("", goal);
@@ -345,6 +372,30 @@ it("does not propose a runtime-loaded Worker through a generic pair when a shell
 });
 
 it.each([
+  "Do not load code at runtime. Run a fixed workflow.",
+  "Do not load a worker at runtime. Run a fixed workflow.",
+  "Never load JavaScript at runtime. Wait for approval and resume.",
+  "Do not use Dynamic Workers. Run a fixed workflow.",
+  "実行時にコードを読み込まない。承認後にワークフローを再開する。",
+  "コードを実行時に読み込みません。ワークフローを再開する。",
+  "バーコードを実行時に読み込み、承認後に処理を再開する。",
+  "QRコードを実行時に読み込み、ワークフローを再開する。",
+  "認証コードを実行時に読み込み、ワークフローを再開する。",
+])("keeps identifiers and declined runtime loading out of workflow suggestions for %s", async query => {
+  const data = await check("", query);
+  expect(data.inferred_capabilities).not.toContain("runtime-worker-loading");
+  expect(data.options.some(o => o.products.includes("dynamic-workers"))).toBe(false);
+  expect(data.options.some(o => o.products.includes("workflows"))).toBe(true);
+  expect(data.facts.some(f => f.id === "SF-dynamic-workflows-example")).toBe(false);
+});
+
+it("keeps the runtime exclusion across an inconsistent role", async () => {
+  const data = await check("workers at runtime,durable workflow", "Do not load code at runtime. Run a fixed workflow.");
+  expect(data.options.some(o => o.products.includes("dynamic-workers"))).toBe(false);
+  expect(data.facts.some(f => f.id === "SF-dynamic-workflows-example")).toBe(false);
+});
+
+it.each([
   "Resize images before uploading them to the R2 bucket",
   "画像をリサイズしてからバケットに保存する",
 ])("preserves the storage direction for %s", async goal => {
@@ -357,6 +408,54 @@ it("does not assume notifications merely because a job uses both storage and a q
   const data = await check("object storage,async messaging");
   expect(data.options.some(o => o.products.includes("queues") && o.products.includes("r2"))).toBe(true);
   expect(data.facts.some(f => f.id === "SF-r2-queues-example")).toBe(false);
+});
+
+it.each([
+  ["resize images before upload", "resize images on demand"],
+  ["resize images on demand", "resize images before upload"],
+  ["画像を配信時にリサイズ", "画像をリサイズしてから保存する"],
+])("keeps separate image directions and their examples for %s followed by %s", async (first, second) => {
+  const result = await check([first, second, "object storage"].join(","));
+  const upload = /before upload|してから保存/.test(first) ? 0 : 1;
+  expect(result.options[0]?.id).toBe("image-processing");
+  expect(result.options[0]).not.toHaveProperty("example_fact_ids");
+  expect(result.options.find(o => o.id === "image-ingest")).toMatchObject({
+    example_fact_ids: ["SF-r2-images-upload-example"], mapped_role_indexes: [upload, 2], unmapped_role_indexes: [1 - upload],
+  });
+  expect(result.options.find(o => o.id === "image-variants")).toMatchObject({
+    example_fact_ids: ["SF-r2-images-delivery-example"], mapped_role_indexes: [1 - upload, 2], unmapped_role_indexes: [upload],
+  });
+});
+
+it("does not guess one direction when separate sentences in the goal require both", async () => {
+  const result = await check("object storage,image transformation",
+    "Resize images before upload. Resize other images on demand.", "--current", "r2");
+  expect(result.options[0]?.id).toBe("image-processing");
+  expect(result.options[0]).not.toHaveProperty("example_fact_ids");
+  expect(result.options.map(o => o.id)).toEqual(expect.arrayContaining(["image-ingest", "image-variants"]));
+});
+
+it.each([
+  ["Resize images on demand only. Do not transform images before upload.", "image-variants", "image-ingest"],
+  ["Do not resize images before upload. Resize images on demand.", "image-variants", "image-ingest"],
+  ["No image transformations before upload. Resize images on delivery.", "image-variants", "image-ingest"],
+  ["画像は保存してから配信時に変換し、保存前には画像を変換しない。", "image-variants", "image-ingest"],
+  ["Resize images before storage. Do not resize images on demand.", "image-ingest", "image-variants"],
+  ["保存前の画像変換は不要。画像を配信時にリサイズしたい。", "image-variants", "image-ingest"],
+  ["配信時のリサイズは禁止。画像をリサイズしてから保存する。", "image-ingest", "image-variants"],
+  ["Resize images on delivery, never transform images before upload.", "image-variants", "image-ingest"],
+])("applies a directional exclusion without dropping the wanted flow for %s", async (query, wanted, excluded) => {
+  const data = await check("object storage,image transformation", query);
+  expect(data.options[0]?.id).toBe(wanted);
+  expect(data.options.some(o => o.id === excluded)).toBe(false);
+  expect(data.facts.filter(f => f.id.startsWith("SF-r2-images-"))).toHaveLength(1);
+});
+
+it("a role cannot undo an explicit timing exclusion", async () => {
+  const data = await check("object storage,resize images before upload", "Resize images on demand. Do not resize images before upload.");
+  expect(data.options.some(o => o.id === "image-ingest")).toBe(false);
+  expect(data.facts.some(f => f.id === "SF-r2-images-upload-example")).toBe(false);
+  expect(data.options.find(o => o.id === "image-variants")).toMatchObject({ unmapped_role_indexes: [1] });
 });
 
 it.each([

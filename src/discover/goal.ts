@@ -1,9 +1,19 @@
 import { localQuery } from "./product-search.ts";
 import { guessCapabilities } from "./lexicon.ts";
+import { imageFlow, imageLimits, maskImageExclusions } from "./image-flow.ts";
 
 // Mask only explicit exclusions, leaving goals such as "never lose messages" and "prevent duplicate writes" intact.
 const createVector = "(?:generat|comput|creat)(?:e|ing) (?:new )?";
+const code = "(?:javascript|typescript|js|script|code|workflow|worker)";
+const runtime = `(?:${code} loaded|load (?:the |a )?${code}) at runtime`;
+const loadedAtRuntime = new RegExp(String.raw`\b${runtime}\b`);
+// A Japanese identifier can end in コード. Require a boundary, a particle or an explicit source-code term.
+const program = String.raw`(?:javascript|typescript|スクリプト|ソースコード|(?:^|(?<=[\s。、にのをがでは]))コード)`;
+const runtimeJa = `(?:${program} ?を実行時に|実行時に ?${program} ?を)読み込`;
+const loadedProgram = new RegExp(runtimeJa);
+const declinedRuntime = new RegExp(runtimeJa + "(?:まない|まず|みません|む必要(?:は|が)?(?:ない|ありません))", "g");
 const signals = [
+  ["runtime-worker-loading", runtime + "|dynamic workers?|dynamic worker loading", "動的な ?worker|コードの実行時読み込み"],
   ["queue", "queues?|queuing", "キュー|非同期キュー"],
   ["shell", "shells?|terminals?|native binaries|file ?systems?", "シェル|ターミナル|ネイティブバイナリ"],
   ["video-streaming", "video streaming|streaming video|video playback|transcoding|transcode", "動画配信|動画の配信|トランスコード"],
@@ -27,6 +37,10 @@ function negated(before: string) {
 
 function exclude(text: string) {
   const excluded = new Set<string>();
+  text = maskImageExclusions(text, excluded).replace(declinedRuntime, () => {
+    excluded.add("runtime-worker-loading");
+    return " ";
+  });
   let end = -1;
   const english = text.replace(en, (word: string, ...args: (string | undefined | number)[]) => {
     const offset = args[signals.length] as number;
@@ -85,7 +99,7 @@ function eventRoles(caps: Set<string>, text: string) {
 
 function deliveryRoles(caps: Set<string>, text: string) {
   if (/video|動画/.test(text) && /playback|bitrate|transcod|字幕|画質|再生/.test(text)) caps.add("video-streaming");
-  if (/images?|photos?|jpeg|画像|写真/.test(text) && /resiz|\bcrop(?:s|ped|ping)?\b|downscal|webp|watermark|画像変換|透かし|縮小|トリミング/.test(text)) {
+  if (/images?|photos?|jpeg|画像|写真/.test(text) && /resiz|\bcrop(?:s|ped|ping)?\b|downscal|webp|watermark|画像変換|透かし|縮小|トリミング|リサイズ/.test(text)) {
     caps.add("image-transformation");
   }
   if (/forms?|フォーム/.test(text) && /spam|bots?|captcha|自動投稿|ボット/.test(text)) caps.add("form-bot-check");
@@ -131,8 +145,8 @@ function suppliedEmbeddings(text: string) {
 }
 
 const vectorRequests = [
-  ["document-embedding-generation", new RegExp(createVector + "document embeddings?\\b"), /(?:文書|ドキュメント)の埋め込みを(?:生成|作成)/],
-  ["query-embedding-generation", new RegExp(createVector + "query embeddings?\\b"), /(?:クエリ|検索文)の埋め込みを(?:生成|作成)/],
+  ["document-embedding-generation", new RegExp(String.raw`${createVector}document embeddings?\b`), /(?:文書|ドキュメント)の埋め込みを(?:生成|作成)/],
+  ["query-embedding-generation", new RegExp(String.raw`${createVector}query embeddings?\b`), /(?:クエリ|検索文)の埋め込みを(?:生成|作成)/],
   ["embedding-generation", /\bembeddings? (?:model )?inference\b|\b(?:generate|compute|run|create) (?:new )?(?:text )?embeddings?\b/,
     /(?:推論|モデル).{0,18}(?:ベクトルに変換|埋め込みを(?:生成|作成))/],
 ] as const;
@@ -175,12 +189,9 @@ export function executionSignals(text: string, has: (id: string) => boolean) {
   return { script, isolated };
 }
 
-const code = "(?:javascript|typescript|js|script|code|workflow|worker)";
-const loadedAtRuntime = new RegExp("\\b(?:" + code + " loaded|load " + code + ") at runtime\\b");
-
 function executionRoles(caps: Set<string>, text: string, shell: boolean) {
   const { script, isolated } = executionSignals(text, id => caps.has(id));
-  if (script && (loadedAtRuntime.test(text) || /(?:javascript|typescript|コード|スクリプト) ?を実行時に読み込/.test(text))) caps.add("runtime-worker-loading");
+  if (loadedAtRuntime.test(text) || loadedProgram.test(text)) caps.add("runtime-worker-loading");
   if (shellCommand(text) && caps.has("durable-multistep-execution")) caps.add("isolated-linux-commands");
   if (caps.has("isolated-linux-commands") || (isolated && (script || shell))) caps.add("isolated-code-execution");
   if (shell && caps.has("isolated-code-execution")) caps.add("isolated-linux-commands");
@@ -205,16 +216,6 @@ function specificRoles(capabilities: Set<string>, text: string, requireShell: bo
 }
 const gaEnglish = /\b(?:ga only|only ga|generally available only|no (?:public )?(?:betas?|previews?))\b/;
 const gaJapanese = /(?:ga|正式版|一般提供)のみ|(?:プレビュー|ベータ|β版)(?:は)?(?:不可|禁止|対象外)/;
-
-function imageFlow(text: string) {
-  for (const sentence of text.split(/[.!?。！？]/)) {
-    if (!/images?|photos?|jpeg|webp|thumbnails?|画像|写真|リサイズ|サムネイル/.test(sentence)) continue;
-    if (!/resiz|transform|optimiz|crop|thumbnail|リサイズ|変換|縮小|圧縮|サムネイル/.test(sentence)) continue;
-    if (/(?:before|then) (?:upload|sav|stor|writ)|(?:save|store) only the (?:resized|processed|converted)/.test(sentence) ||
-      /してから.{0,15}(?:保存|アップロード)|(?:保存|アップロード)前に|(?:縮小|変換|圧縮)版だけを保存/.test(sentence)) return "upload";
-    if (/on demand|on delivery|stored originals?|from originals?|配信時|保存済み/.test(sentence)) return "delivery";
-  }
-}
 
 interface Context {
   requireShell?: boolean;
@@ -244,7 +245,7 @@ function parsePart(part: ReturnType<typeof requestPart>, context: Context) {
   const ga = gaEnglish.test(goal) || gaJapanese.test(original) ||
     /no [^.。]{0,55}(?:previews|experimental features)|ベータ(?:機能)?[はを]避け/.test(goal);
   const services = new Map([["queue", "queues"], ["workflow", "workflows"], ["shell", "sandbox"], ["preview-deployments", "pages"],
-    ["video-streaming", "stream"], ["image-transformation", "images"], ["git", "artifacts"]]);
+    ["video-streaming", "stream"], ["image-transformation", "images"], ["git", "artifacts"], ["runtime-worker-loading", "dynamic-workers"]]);
   const omit = new Set(excluded.flatMap(signal => {
     const product = services.get(signal);
     if (!product) return [];
@@ -261,6 +262,16 @@ export function goalQuery(text: string) {
   return parsePart(requestPart(text), {});
 }
 
+function executionLimits(goal: ReturnType<typeof goalQuery>, roles: ReturnType<typeof goalQuery>[]) {
+  const parts = [goal, ...roles];
+  const omit = new Set(parts.flatMap(p => [...p.omit]));
+  const shell = new Set([...omit, "dynamic-workers", "product:dynamic-workers"]);
+  const separate = roles.some(r => r.shell) && roles.some(r => !r.shell &&
+    (r.capabilities.has("runtime-worker-loading") || r.capabilities.has("isolated-code-execution")));
+  const restrictAll = parts.some(p => p.shell) && !separate && !parts.some(p => p.excluded.includes("shell"));
+  return { combined: restrictAll ? shell : omit, role: (needsShell: boolean) => restrictAll || needsShell ? shell : omit };
+}
+
 /** Carry constraints across roles, but never combine isolated words into a new requirement. */
 export function splitGoal(query: string, phrases: string[], ga?: boolean, current: string[] = []) {
   const externalHandler = /(?:external|existing|separate) (?:form )?backend|外部の?(?:受付|バックエンド)/i.test(query);
@@ -269,23 +280,28 @@ export function splitGoal(query: string, phrases: string[], ga?: boolean, curren
   const duties = phrases.map(requestPart);
   const embeddings = embeddingPolicy([original, ...duties]);
   const goal = parsePart(original, { externalHandler, existingPages, embeddings });
+  // If a job identifies where the shell runs, a different job can load a Worker independently.
+  const requireShell = goal.shell && !duties.some(d => shellCommand(d.goal));
   const roles = duties.map(part => parsePart(part, {
-    existingPages, externalHandler: goal.externalHandler, requireShell: goal.shell, embeddings,
+    existingPages, externalHandler: goal.externalHandler, requireShell, embeddings,
   }));
   const parts = [goal, ...roles];
+  const limits = executionLimits(goal, roles);
+  const images = imageLimits(parts);
   const shared = {
     ga: !!ga || parts.some(p => p.ga),
-    omit: new Set(parts.flatMap(p => [...p.omit])),
     excluded: [...new Set(parts.flatMap(p => p.excluded))],
     external: parts.some(p => p.external),
     overlaps: parts.some(p => p.overlaps),
-    imageFlow: parts.find(p => p.imageFlow)?.imageFlow,
   };
   const capabilities = new Set(parts.flatMap(p => [...p.capabilities]));
-  // Runtime-loaded Workers cannot supply a shell in a generic combination either.
-  if (!shared.excluded.includes("shell") && parts.some(p => p.shell)) {
-    shared.omit.add("dynamic-workers");
-    shared.omit.add("product:dynamic-workers");
-  }
-  return { terms: { ...goal, ...shared, capabilities }, roles: roles.map(role => ({ ...role, ...shared })) };
+  return {
+    terms: { ...goal, ...shared, capabilities, omit: limits.combined, imageFlow: images.combined },
+    roles: roles.map(role => {
+      const flow = images.role(role.imageFlow);
+      const omit = limits.role(role.shell);
+      const denied = role.imageFlow && !flow;
+      return { ...role, ...shared, omit: denied ? new Set([...omit, "images", "product:images"]) : omit, imageFlow: flow };
+    }),
+  };
 }

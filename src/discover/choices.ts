@@ -215,7 +215,7 @@ function retrieval({ has, text, suppliedVectors }: Need): Design[] {
 }
 
 function imageDesign(flow: Need["imageFlow"]): Design {
-  if (!flow) return design("image-processing", ["r2", "images"],
+  if (!flow || flow === "mixed") return design("image-processing", ["r2", "images"],
     "The workload needs both object storage and image processing.",
     "Compare transforming once during upload with creating variants from a stored original on demand.",
     "Confirm when to transform and whether originals must be retained before choosing the integration.",
@@ -234,7 +234,10 @@ function delivery({ has, text, current, imageFlow }: Need): Design[] {
   const image = has("image-transformation") || /resize|thumbnail|リサイズ|サムネイル/.test(text);
   const storage = has("object-storage") || /store original (?:images|files)|image storage|画像を.{0,8}保存したい/.test(text);
   const out = [];
-  if (image && (storage || current.includes("r2"))) out.push(imageDesign(imageFlow));
+  if (image && (storage || current.includes("r2"))) {
+    out.push(imageDesign(imageFlow));
+    if (imageFlow === "mixed") out.push(imageDesign("upload"), imageDesign("delivery"));
+  }
   if (storage && !image && !has("object-lifecycle") && !has("video-streaming") && !has("object-event-notifications") && !has("signed-object-upload")) out.push(design("store-originals", ["r2"],
     "The workload stores and retrieves objects.", "Keep original files without a separate processing service.",
     "Check operation volume, consistency scope, retention and access policy.", "The hard requirement is transcoding or adaptive playback."));

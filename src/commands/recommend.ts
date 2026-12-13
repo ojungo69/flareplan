@@ -195,7 +195,7 @@ export const recommend: Command = (argv, ctx) => runCommand(ctx, "recommend", ar
     groups: role_searches.map(s => s.supported_by), ga: terms.ga, omit: terms.omit, partial: profile.project?.partial, unconfirmed: profile.project?.unconfirmed,
   });
   const alternatives = compareRoles(compared, role_searches, {
-    leads, healthy: health.healthy, omit: terms.omit, readings: research, requiredCount: capabilities.size,
+    leads, healthy: health.healthy, readings: research, requiredCount: capabilities.size,
     quotes: new Map(untrusted.map(u => [u.source, u.text])), searches,
   });
   // A role-based design might be the only one that combines these products.
