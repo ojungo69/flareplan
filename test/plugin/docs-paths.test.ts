@@ -7,6 +7,15 @@ const ROOT = fileURLToPath(new URL("../../", import.meta.url));
 const doc = (file: string) => readFileSync(new URL(`../../${file}`, import.meta.url), "utf8");
 const { version } = JSON.parse(doc("package.json"));
 
+it("publishes the same checksum file that the installation instructions read", () => {
+  const steps = doc("CONTRIBUTING.md");
+  const install = doc("docs/mcp-clients.md");
+  for (const tool of ["sha256sum", "shasum -a 256"]) {
+    expect(steps).toContain(tool + " flareplan-*.tgz > SHA256SUMS");
+    expect(install).toContain(tool + " -c SHA256SUMS");
+  }
+});
+
 it.each(["README.md", "README.ja.md", "docs/mcp-clients.md"])("pins package manager examples to the same GitHub asset in %s", file => {
   const body = doc(file);
   expect(body).toContain(`https://github.com/ojungo69/flareplan/releases/download/v${version}/flareplan-${version}.tgz`);

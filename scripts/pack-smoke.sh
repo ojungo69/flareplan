@@ -52,6 +52,7 @@ printf '{ "name": "pack-smoke", "private": true }\n' > "$T/app/package.json"
     npm) npm install --ignore-scripts --no-audit --no-fund --silent "$tgz" ;;
     pnpm) pnpm add --ignore-scripts "$tgz" ;;
     yarn) YARN_ENABLE_SCRIPTS=false YARN_NODE_LINKER=node-modules yarn add "flareplan@file:$tgz" ;;
+    *) exit 2 ;;
   esac
 ) > "$T/install.log" 2>&1 || die "could not install the tarball using $manager"
 echo "Installed with $manager"

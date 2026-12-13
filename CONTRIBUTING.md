@@ -156,9 +156,21 @@ comment, issue or pull request.
    names the version in `package.json`, sits on `main` and has a successful CI run, tests and packs the package, and
    stages it on npm. A staged version is not public yet.
 3. Verify the tag against the reviewed commit, the release run and the contents of its `package` artifact.
-   Create a GitHub release from the corresponding section of `CHANGELOG.md`. Include the tagged checkout
-   instructions and a SHA-256 checksum when attaching the tested tarball. Users can install from GitHub
-   immediately. The npm registry is a separate distribution channel.
+   In a new directory containing only the tested `flareplan-<version>.tgz` from that artifact, generate
+   the checksum file. Run the command in that directory so the entry names the tarball without a path.
+
+   ```sh
+   if command -v shasum >/dev/null; then
+     shasum -a 256 flareplan-*.tgz > SHA256SUMS
+   else
+     sha256sum flareplan-*.tgz > SHA256SUMS
+   fi
+   ```
+
+4. Create a GitHub release from the corresponding section of `CHANGELOG.md`. Include the tagged checkout
+   instructions. Attach both the tested tarball and `SHA256SUMS`, then [download and verify the public
+   files](docs/mcp-clients.md#download-and-verify). Users can install from GitHub immediately.
+   The npm registry is a separate distribution channel.
 
 ### Optional npm publication
 
