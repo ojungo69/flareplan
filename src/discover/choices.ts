@@ -333,7 +333,7 @@ function edge({ has }: Need): Design[] {
 }
 
 export function designs(terms: ReturnType<typeof goalQuery>, current: string[], req?: RequirementInput) {
-  const capabilities = new Set([...terms.capabilities, ...req?.capabilities ?? []]);
+  const capabilities = new Set([...terms.capabilities, ...req?.capabilities ?? []]).difference(terms.blocked);
   const text = requestedText(terms.phrase).t;
   const need = {
     text, current, imageFlow: terms.imageFlow, suppliedVectors: terms.suppliedVectors, shell: terms.shell, omit: terms.omit, semantics: req?.semantics,

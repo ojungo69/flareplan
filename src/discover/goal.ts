@@ -1,5 +1,6 @@
 import { localQuery } from "./product-search.ts";
-import { guessCapabilities } from "./lexicon.ts";
+import { guessCapabilities, loadLexicon } from "./lexicon.ts";
+import { escapeRe } from "../core/redact.ts";
 import { imageFlow, imageLimits, maskImageExclusions, requestsImageWork } from "./image-flow.ts";
 import {
   type Assignments, assignedOnly, assignedRoles, createVector, embeddingPolicy, entirelyDeclined,
@@ -18,14 +19,20 @@ const runtimeJa = `(?:${program} ?を実行時に|実行時に ?${program} ?を)
 const loadedProgram = new RegExp(runtimeJa);
 const declineNoun = "む(?:こと|予定|計画|つもり|方針|必要)[はがも]?(?:しない|しません|ない|ありません|ございません)";
 const declinedRuntime = new RegExp(runtimeJa + "(?:まない(?!といけ)|まず|みません|" + declineNoun + ")", "g");
+const scoped = new Set(["public-web-search", "custom-tcp-proxy", "public-http-tunnel", "browser-automation",
+  "model-gateway", "identity-aware-access", "transactional-email", "inbound-email", "search-for-agents",
+  "signed-object-download", "signed-object-upload", "video-storage", "web-search-routing"]);
+const temporaryDownload = "(?:temporary|expiring|short[- ]lived) (?:s3[- ]compatible )?download (?:links?|urls?)";
+const downloadRequest = new RegExp("\\b" + temporaryDownload + "\\b");
 const signals = [
+  ["web-search-routing", "web search gateway|route web search requests", "ウェブ検索用のゲートウェイ|web ?検索のリクエストを中継"],
   ["public-web-search", "(?:(?:public|live|open) )?web search(?:es| api)?|search (?:the )?(?:(?:open|public) web|internet|web)|external search providers?", "(?:公開)?(?:web|ウェブ) ?(?:検索|を検索)|インターネット(?:全体)?(?:を|の)検索|外部検索(?:プロバイダ[ー]?)?"],
   ["model-gateway", "(?:cloudflare )?ai gateway", "ai *(?:gateway|ゲートウェイ) *(?:[はを]?(?:使用|利用))?"],
   ["identity-aware-access", "sign[ -]?in|log[ -]?in|identity[- ]aware (?:access|proxy)|identity provider|sso", "認証(?:プロキシ|プロバイダー?)?|サインイン|ログイン|sso"],
   ["search-for-agents", "(?:web)?site search|search for agents|agent-discoverable search", "サイト内検索|エージェント向けの検索"],
   ["inbound-email", "inbound emails?|incoming emails?|receive emails?|email forwarding", "受信メール|メール受信|メール転送"],
   ["transactional-email", "(?:send(?:ing)? )?(?:transactional |outbound )(?:emails?|mail)|send(?:ing)? (?:emails?|mail)", "(?:トランザクション)?メール(?:の送信|送信|を送信)"],
-  ["signed-object-download", "(?:pre[- ]?)?signed (?:get|download)(?: urls?| links?)?|(?:temporary|short[- ]lived|expiring) download (?:urls?|links?)", "(?:署名|期限)付き(?:の| )?(?:ダウンロード|ゲット|get)(?: ?url|リンク)?"],
+  ["signed-object-download", "(?:pre[- ]?)?signed (?:get|download)(?: urls?| links?)?|" + temporaryDownload, "(?:署名|期限)付き(?:の| )?(?:ダウンロード|ゲット|get)(?: ?url|リンク)?"],
   ["signed-object-upload", "(?:pre[- ]?)?signed (?:put|uploads?)(?: urls?)?", "署名付き ?(?:アップロード|put)(?: ?url)?"],
   ["video-storage", "(?:video )?recordings?|recorded(?: videos?)?|video storage|storage of video|video on demand", "録画|動画の保存"],
   ["browser-automation", "browser automation|automate (?:a |the )?browser|run (?:playwright|puppeteer)", "ブラウザー?[をの]自動操作"],
@@ -46,9 +53,28 @@ const signals = [
   ["workflow", "workflows?", "ワークフロー"],
   ["preview-deployments", "(?:branch|pull request|pr) previews?|preview (?:deployments?|urls?|links?|sites?)", "(?:ブランチ)?プレビュー(?:用の?url|url|リンク)?"],
 ] as const;
-const en = new RegExp(String.raw`\b(?:${signals.map(([, english]) => "(" + english + ")").join("|")})\b`, "g");
-const ja = new RegExp("(?:メッセージ[をの](?=要約|翻訳|分類))?(?:" + signals.map(([, , japanese]) => "(" + japanese + ")").join("|") +
+// Keep explicit refusals in sync with the reviewed vocabulary. Only the outer group selects an operation.
+function signalGroup(id: string, language: "en" | "ja", pattern: string) {
+  const terms = scoped.has(id) ? loadLexicon()[id]?.[language] ?? [] : [];
+  const separator = language === "ja" ? " *" : " ";
+  const aliases = terms.map(s => escapeRe(s.normalize("NFKC").toLowerCase()).replaceAll(" ", separator));
+  return "(" + [...aliases.sort((a, b) => b.length - a.length), pattern].join("|") + ")";
+}
+const groups = signals.map(([id, e, j]) => ({ id, en: signalGroup(id, "en", e), ja: signalGroup(id, "ja", j) }));
+const en = new RegExp("\\b(?:" + groups.map(g => g.en).join("|") + ")\\b", "g");
+const ja = new RegExp("(?:メッセージ[をの](?=要約|翻訳|分類))?(?:" + groups.map(g => g.ja).join("|") +
   ")[はがをも]?(?:不要|禁止|不可|いらない|要らない|必要(?:ない|ありません|なし)|使わない|なしで|しない(?!といけ|となら)|しません)", "g");
+
+// A refused role can imply a second capability. Remove its words before inferring any jobs from it.
+const repeated = new Map<string, RegExp>(groups.filter(g => scoped.has(g.id))
+  .map(g => [g.id, new RegExp("\\b" + g.en + "\\b|" + g.ja, "g")]));
+function withoutRepeated(text: string, declined: string[]) {
+  for (const id of declined) {
+    const pattern = repeated.get(id);
+    if (pattern) text = text.replace(pattern, " ");
+  }
+  return text;
+}
 
 function negated(before: string) {
   const prefix = before.replace(/\b(need|want) to /g, "$1 ")
@@ -100,7 +126,7 @@ function storageRoles(caps: Set<string>, text: string) {
   if (/\bgit (?:remote|server|hosting|history)|gitリポジトリ/.test(text)) caps.add("git-compatible-repositories");
   if (/\bsqlite\b|\bsql joins?\b|リレーショナル/.test(text)) caps.add("sql-relational");
   if (/\bs3 (?:put|get|api)|object store|オブジェクトストレージ|バケット/.test(text) || storesInR2(text)) caps.add("object-storage");
-  if (/\b(?:temporary|expiring|short[- ]lived) (?:s3[- ]compatible )?download (?:links?|urls?)\b/.test(text)) caps.add("signed-object-download");
+  if (downloadRequest.test(text)) caps.add("signed-object-download");
   const recovery = text.split(/[.!?。！？]/).some(sentence =>
     /\bd1\b|database|データベース/.test(sentence) && /restore|recover|undo|roll(?:ing)? .{0,32}back|復旧|巻き戻|復元/.test(sentence));
   if (recovery) caps.add("database-time-travel");
@@ -299,12 +325,9 @@ function outsideScope(text: string) {
   return blocked;
 }
 
-const scoped = new Set(["public-web-search", "custom-tcp-proxy", "public-http-tunnel", "browser-automation",
-  "model-gateway", "identity-aware-access", "transactional-email", "inbound-email", "search-for-agents",
-  "signed-object-download", "signed-object-upload", "video-storage"]);
-
 function blockedFeatures(terms: string[]) {
   const blocked = new Set(terms.filter(id => scoped.has(id)));
+  if (blocked.has("web-search-routing")) blocked.add("public-web-search");
   if (blocked.has("public-web-search") || blocked.has("model-gateway")) blocked.add("web-search-routing");
   return blocked;
 }
@@ -312,7 +335,7 @@ function blockedFeatures(terms: string[]) {
 function requestPart(text: string, declined: string[] = []) {
   const original = text.normalize("NFKC").toLowerCase().replace(/\s+/g, " ");
   const part = exclude(original);
-  const goal = requestedOperations(part.goal, declined);
+  const goal = requestedOperations(withoutRepeated(part.goal, declined), declined);
   const restricted = goal !== part.goal || !!part.assigned.length || operations.some(([name]) => part.excluded.includes(name));
   const onlyDeclined = restricted && entirelyDeclined(original, [...declined, ...part.excluded, ...part.assigned.map(a => a.name)]);
   const blocked = blockedFeatures([...declined, ...part.excluded, ...outsideScope(goal)]);
@@ -327,7 +350,7 @@ function parsePart(part: ReturnType<typeof requestPart>, context: Context) {
   const embeddings = context.embeddings ?? embeddingPolicy([part]);
   const externalHandler = !!context.externalHandler || excluded.includes("pages-handler");
   let comparison = new Set<string>();
-  let declinedFeature = false;
+  let declinedFeature = !goal.trim() && part.blocked.size > 0;
   const terms = localQuery(goal, (caps, phrase) => {
     specificRoles(caps, phrase, shell);
     modelWork(caps, phrase, part.restricted);
@@ -355,7 +378,7 @@ function parsePart(part: ReturnType<typeof requestPart>, context: Context) {
   const database = /\b(postgres(?:ql)?|mysql)\b/.test(goal) || terms.capabilities.has("external-db-acceleration");
   const external = database && /existing|keep|authorit|no migration|移行せず|移行しない|既存|正本/.test(goal);
   const overlaps = /overlapping intervals|任意の時間|時間帯の重複/.test(goal);
-  return { ...terms, excluded, ga, omit, external, overlaps, shell, comparison, declinedFeature, imageFlow: imageFlow(goal),
+  return { ...terms, excluded, blocked: part.blocked, ga, omit, external, overlaps, shell, comparison, declinedFeature, imageFlow: imageFlow(goal),
     suppliedVectors: embeddings.suppliedVectors, declinedEmbedding: embeddings.declined(goal),
     declinedModel: !terms.capabilities.size && (part.onlyDeclined || embeddings.onlyDeclined(goal)),
     formConflict: !!context.formConflict, externalHandler };

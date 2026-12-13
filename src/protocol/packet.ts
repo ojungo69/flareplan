@@ -1,6 +1,6 @@
 import * as z from "zod";
 import { publicFactCitation } from "../collect/sources/public-text.ts";
-import { capabilityEvidence, tiedFacts } from "../discover/catalog.ts";
+import { capabilityEvidence } from "../discover/catalog.ts";
 import { digest } from "../core/canonical.ts";
 import { loadModel } from "../core/engine.ts";
 import { didYouMean, FlareplanError } from "../core/errors.ts";
@@ -28,7 +28,8 @@ const RULES = [
   "quote_used must be copied from the fact's quote.",
 ];
 
-export { acceptance, tiedFacts };
+export { acceptance };
+export { tiedFacts } from "../discover/catalog.ts";
 
 // Only stable content: no clock, so a packet built today still matches tomorrow unless what it shows changed.
 function packetContent(d: Decision, c: DecisionCandidate, m: Model) {

@@ -257,6 +257,10 @@ When reviewing a saved proposal, each `capability_facts` row with `required_by` 
 component. A supporting judgment on a must requirement needs evidence for the primary capability
 and every such component. An empty fact list leaves an evidence gap.
 
+If a stored capability conflicts with an explicit exclusion in the request, the declaration stays
+visible. The disputed feature remains unmapped. Check the requirement with the user before
+revising its scope. The same service can still provide a different, permitted operation.
+
 ### Compare a change to one job
 
 Suppose the project already has Sandbox and Artifacts. For the jobs `isolated code execution` and

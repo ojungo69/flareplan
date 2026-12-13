@@ -115,6 +115,7 @@ interface Mode {
   unconfirmed?: ReadonlySet<string>;
   /** Unconfirmed status-quo products that this candidate adopts by configuring them explicitly across environments. */
   configured?: ReadonlySet<string>;
+  declined?: ReadonlySet<string>;
 }
 
 function setupCondition(product: string, capability: string, mode: Mode): string | null {
@@ -160,6 +161,11 @@ function candidate(catalog: Catalog, key: string, kind: Candidate["kind"], ids: 
   const chosen = catalog.products.filter((p) => ids.includes(p.id));
   const out: Candidate = { key, kind, products: chosen.map((p) => p.id), satisfies: [], missing: [], unverified: [], facts: [], conditions: [] };
   for (const capability of needed) {
+    if (mode.declined?.has(capability)) {
+      out.unverified.push(capability);
+      out.facts.push({ capability, fact_ids: [] });
+      continue;
+    }
     const claims = chosen.flatMap((p) => p.capabilities.filter((c) => c.capability === capability));
     if (claims.length > 0) {
       recordClaims(out, chosen, capability, claims, mode);
@@ -197,7 +203,10 @@ export function discover(req: Requirement, m: Model, directory: DirectoryEntry[]
     throw new FlareplanError("E_VALIDATION", { path: "requirement.input.capabilities", expected: "capability ids from the catalog", got: String(unknown.length), allowed, did_you_mean: didYouMean(unknown[0]!.slice(0, 80), allowed) });
   }
   const declared = req.input.capabilities.length > 0;
-  const { capabilities: guesses, omit } = goalQuery([req.input.title, req.input.statement].join(". "));
+  const { title, statement } = req.input;
+  // A shortened first line from start is not a second request with fewer constraints.
+  const text = statement.startsWith(title.replace(/…$/, "")) ? statement : [title, statement].join(". ");
+  const { capabilities: guesses, omit, blocked: declined } = goalQuery(text);
   const capabilities = uniq(declared ? req.input.capabilities : [...guesses]);
 
   const inUse = productsInUse(m);
@@ -205,12 +214,12 @@ export function discover(req: Requirement, m: Model, directory: DirectoryEntry[]
   for (const product of inUse) if (omit.has(product)) unconfirmed.add(product);
   // A partly scanned repo (code.scope.not_examined) or environments that bind different products cannot prove an absence.
   const inventoryComplete = m.config !== null && m.config.dynamic.length === 0 && m.config.environments.every((e) => e.unresolved.length === 0) && m.code.scope.not_examined.length === 0 && !environmentsDiffer(m);
-  const mode: Mode = { incomplete: !inventoryComplete, facts: m.facts, unconfirmed };
+  const mode: Mode = { incomplete: !inventoryComplete, facts: m.facts, unconfirmed, declined };
   const statusQuo = candidate(catalog, "status-quo", "status-quo", inUse, capabilities, mode);
   const candidates: Candidate[] = [statusQuo];
 
   // A beta product is still worth showing when no current GA claim exists. Its candidate stays unverified.
-  const lacking = capabilities.filter((c) => !statusQuo.satisfies.includes(c));
+  const lacking = capabilities.filter(c => !declined.has(c) && !statusQuo.satisfies.includes(c));
   const establishedCoverage = new Set(lacking.filter((c) => catalog.products.some((p) => provides(p, c, m.facts))));
   const blocked = new Set(dependencies(new Set(lacking)).filter(d => omit.has(d.product)).map(d => d.feature));
   const covers = (p: Product, c: string) => !blocked.has(c) && provides(p, c, m.facts, !establishedCoverage.has(c));
@@ -255,7 +264,7 @@ export function discover(req: Requirement, m: Model, directory: DirectoryEntry[]
   const { source_of_truth, external_writers } = req.input.semantics;
   if (source_of_truth === "external" || (external_writers ?? []).length > 0) {
     const extra = source_of_truth === "external" ? ["hyperdrive"] : [];
-    candidates.push(candidate(catalog, "keep-external", "keep-external", [...inUse, ...extra], capabilities, { external: true, facts: m.facts, unconfirmed }));
+    candidates.push(candidate(catalog, "keep-external", "keep-external", [...inUse, ...extra], capabilities, { ...mode, external: true }));
   }
 
   const included = new Set(candidates.flatMap((c) => c.products));

@@ -3,6 +3,8 @@ import { expect, it } from "vitest";
 import { main } from "../../src/cli.ts";
 import { Envelope } from "../../src/core/schema/actions.ts";
 import { loadSeedFacts } from "../../src/discover/catalog.ts";
+import { splitGoal } from "../../src/discover/goal.ts";
+import { loadLexicon } from "../../src/discover/lexicon.ts";
 import { planAccess, planFactIds } from "../../src/discover/plan-access.ts";
 import { fixtureFetcher } from "../../src/collect/sources/fetcher.ts";
 
@@ -24,6 +26,31 @@ async function recommend(query: string, flags: string[], pages?: Record<string, 
     options: { id: string; products: string[]; unmapped: string[] }[];
   };
 }
+
+it.each(["public-web-search", "custom-tcp-proxy", "public-http-tunnel", "browser-automation", "model-gateway",
+  "identity-aware-access", "transactional-email", "inbound-email", "search-for-agents", "signed-object-download",
+  "signed-object-upload", "video-storage", "web-search-routing"])("honors a refusal of every alias for %s", capability => {
+  const row = loadLexicon()[capability]!;
+  for (const [words, locale] of [[row.en, "en"], [row.ja, "ja"]] as const) {
+    for (const word of words) {
+      const refusal = locale === "ja" ? word + "は禁止。" : "Do not use " + word + ".";
+      const { terms, roles } = splitGoal(refusal, [word]);
+      expect(terms.blocked.has(capability), word).toBe(true);
+      expect(terms.capabilities.has(capability), word).toBe(false);
+      expect(roles[0]?.capabilities.size, word).toBe(0);
+      if (capability === "web-search-routing") expect(terms.capabilities.has("public-web-search")).toBe(false);
+    }
+  }
+});
+
+it.each([
+  ["Do not use video on demand. Send transactional email.", "video on demand,transactional email", "email-service"],
+  ["Do not use video on demand. Stream live video.", "video on demand,live video", "stream"],
+  ["署名付き URL で直接アップロードは禁止。メールを送信。", "署名付き URL で直接アップロード,メールを送信", "email-service"],
+])("does not map a refused job through a second capability implied by the same words: %s", async (query, roles, product) => {
+  const report = await recommend(query, ["--roles", roles]);
+  expect(report.options[0]).toMatchObject({ products: [product], mapped_role_indexes: [1], unmapped_role_indexes: [0] });
+});
 
 it.each(cases)("keeps the required products together with or without extra role hints in %s", async (_id, query, roles, required, avoid, zone) => {
   for (const flags of [[], ["--roles", roles]]) {
@@ -314,6 +341,17 @@ it.each([
 it("does not attach public HTTP access to a request for an outbound connection alone", async () => {
   const report = await recommend("外向き接続しか許可できない。既存のバッチから外部の API を呼び出したい。", []);
   expect(report.inferred_capabilities).not.toContain("public-http-tunnel");
+});
+
+it.each([
+  ["store recorded video", "video-storage"],
+  ["control a browser", "browser-automation"],
+  ["issue short-lived S3-compatible download links", "signed-object-download"],
+])("uses the same scope for the requested and declined operation to %s", async (words, capability) => {
+  const positive = await recommend(words, []);
+  expect(positive.inferred_capabilities).toContain(capability);
+  const negative = await recommend("Do not " + words, ["--roles", words]);
+  expect(negative.inferred_capabilities).not.toContain(capability);
 });
 
 it.each([

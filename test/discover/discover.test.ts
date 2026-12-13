@@ -50,6 +50,19 @@ function req(input: Record<string, unknown> = {}): Requirement {
 const by = (r: DiscoverResult, key: string) => r.candidates.find((c) => c.key === key)!;
 
 describe("discover", () => {
+  it("leaves a declared but explicitly refused feature open on a shared service", () => {
+    const denied = "browser-automation";
+    const capabilities = [denied, "browser-page-export"];
+    const input = req({ title: "Capture", statement: "No browser automation. Take a screenshot.", capabilities });
+    const result = discover(input, model());
+    expect(result.capabilities).toEqual(capabilities);
+    expect(by(result, "minimal-change")).toMatchObject({
+      products: ["browser-run"], satisfies: ["browser-page-export"], unverified: [denied],
+    });
+    const only = discover(req({ ...input.input, capabilities: [denied] }), model());
+    expect(by(only, "minimal-change")).toMatchObject({ products: [], satisfies: [], unverified: [denied] });
+  });
+
   it.each(["Review integrations.", "Do not search the public web."])(
     "keeps a required web search route conditional in %s", statement => {
       const result = discover(req({ title: "", statement, capabilities: ["web-search-routing"] }), model());
