@@ -2,17 +2,9 @@ import type { adviceEvidence } from "./advice-evidence.ts";
 import { goalQuery } from "./goal.ts";
 import type { ProductIndex } from "./product-index.ts";
 import { relevance, searchProducts } from "./product-search.ts";
+import { dependencies } from "./dependencies.ts";
 
-// These edges follow the scope of the product citations. A role match alone cannot drop a required consumer or store.
-const requiredProducts = [
-  { feature: "object-event-notifications", product: "queues", capability: "async-messaging" },
-  { feature: "iceberg-analytics", product: "basin-catalog", capability: "iceberg-catalog" },
-  { feature: "iceberg-analytics", product: "r2", capability: "object-storage" },
-  { feature: "iceberg-catalog", product: "r2", capability: "object-storage" },
-  { feature: "streaming-ingestion", product: "r2", capability: "object-storage" },
-];
-
-export const dependencies = (required: Set<string>) => requiredProducts.filter(r => required.has(r.feature));
+export { dependencies } from "./dependencies.ts";
 export const matchingAdditions = (found: string[], complete: boolean) => found.length || complete ? found : null;
 
 /** Keep the individual listings for research. Spend the two comparison slots on distinct new names. */

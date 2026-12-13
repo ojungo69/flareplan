@@ -24,6 +24,14 @@ afterEach(() => t.done());
 const read = (rel: string) => readFile(join(t.root.root, rel), "utf8");
 
 describe("start", () => {
+  it("keeps a declined browser job out of the generated requirement and alternatives", async () => {
+    const r = await start(t.root, "No browser automation. Take a screenshot.", T1);
+    const draft = parseYaml(await read(r.requirementFile));
+    expect(draft.capabilities).toContain("browser-page-export");
+    expect(draft.capabilities).not.toContain("browser-automation");
+    expect(r.discover.capabilities).toEqual(draft.capabilities);
+  });
+
   it("drafts a requirement from Japanese text with guessed capabilities and asks the user for slot_model", async () => {
     const r = await start(t.root, JA, T1);
     expect(r.created).toBe(true);

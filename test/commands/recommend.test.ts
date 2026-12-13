@@ -383,6 +383,23 @@ it("keeps an explicitly recorded capability even if its wording suggests an alte
   expect(result).toMatchObject({ baseline: { unmapped: expect.arrayContaining(["scheduled-execution"]) } });
 });
 
+it.each(["Check request paths.", "Do not search the public web."])(
+  "checks both ends of a declared web search route even with minimal prose in %s", async statement => {
+    const reqs = join(dir, ".flareplan", "inputs", "requirements");
+    await mkdir(reqs, { recursive: true });
+    await writeFile(join(reqs, "route.yaml"), JSON.stringify({
+      key: "route", title: "Review request paths", statement, capabilities: ["web-search-routing"], priority: "must", semantics: {},
+    }));
+    const { env, result } = await run(["--requirement", "REQ-route", "--offline", "--ga-only", "--current", "ai-gateway"]);
+    expect(env.errors).toEqual([]);
+    expect(result).toMatchObject({ declared_capabilities: ["web-search-routing"], baseline: { unmapped: ["web-search-routing"] } });
+    if (statement.startsWith("Do not")) {
+      expect(result.options).toEqual([]);
+    } else {
+      expect(result.options[0]).toMatchObject({ products: ["web-search", "ai-gateway"], stage_conflicts: ["web-search"] });
+    }
+  });
+
 it("holds onto a stored requirement's capability even when no phrase restates it", async () => {
   const reqs = join(dir, ".flareplan", "inputs", "requirements");
   await mkdir(reqs, { recursive: true });

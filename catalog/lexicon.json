@@ -99,6 +99,10 @@
     "en": ["image resizing", "resize images", "resize photos", "crop images", "compress images", "image transformation", "image optimization", "thumbnail", "photo resizing", "image compression"],
     "ja": ["画像の変換", "画像を変換", "画像をリサイズ", "画像のリサイズ", "画像を圧縮", "サムネイル", "画像の最適化", "写真を縮小", "画像を切り抜"]
   },
+  "video-storage": {
+    "en": ["store recorded video", "recorded video playback", "store videos for playback", "video on demand", "on-demand video"],
+    "ja": ["録画した動画を配信", "動画を録画して保存", "動画のオンデマンド配信"]
+  },
   "video-streaming": {
     "en": ["live video", "stream video", "video streaming", "video on demand", "on-demand video", "video hosting", "live streaming", "encode video", "video playback", "video delivery", "VOD"],
     "ja": ["動画配信", "動画を配信", "動画の配信", "ライブ配信", "動画のエンコード", "動画を再生", "映像配信", "オンデマンド配信"]
@@ -112,7 +116,7 @@
     "ja": ["フォームを bot", "フォームの bot", "フォームに bot", "自動登録を防", "自動送信を防", "フォームのスパム", "スパム投稿", "人間かどうか", "ボットによる登録", "画像認証"]
   },
   "transactional-email": {
-    "en": ["transactional email", "send emails", "send email", "outbound mail", "order confirmation email", "password reset email", "confirmation emails", "email receipts", "send mail"],
+    "en": ["transactional email", "transactional mail", "send emails", "send email", "outbound mail", "order confirmation email", "password reset email", "confirmation emails", "email receipts", "send mail"],
     "ja": ["メールを送", "メール送信", "確認メール", "通知メール", "トランザクションメール", "メールで通知", "自動返信メール"]
   },
   "inbound-email": {
@@ -155,6 +159,10 @@
     "en": ["object event notifications", "bucket event notifications", "object creation notifications", "multipart upload notifications", "multipart upload completion event", "notify on object creation", "R2 event notifications", "object upload events"],
     "ja": ["オブジェクトの変更通知", "オブジェクトの作成通知", "オブジェクト作成イベント", "バケットのイベント通知", "バケットの変更を通知", "マルチパートアップロードの完了通知", "マルチパートアップロード完了イベント", "R2 のイベント通知", "R2 へのアップロードを検知"]
   },
+  "signed-object-download": {
+    "en": ["presigned GET", "presigned download", "signed download link", "expiring download link", "short-lived download URL"],
+    "ja": ["署名付き GET", "署名付きダウンロード", "期限付きのダウンロードリンク", "期限付きダウンロード URL"]
+  },
   "signed-object-upload": {
     "en": ["presigned upload URL", "presigned PUT", "pre-signed PUT", "presigned upload", "pre-signed upload", "signed upload URL", "upload with a presigned URL", "upload via a presigned URL", "direct uploads to R2"],
     "ja": ["署名付き URL でアップロード", "署名付き URL で直接アップロード", "署名付きアップロード URL", "アップロード用の署名付き URL", "署名付き PUT", "事前署名 URL でアップロード", "R2 に直接アップロード"]
@@ -174,6 +182,26 @@
   "identity-aware-access": {
     "en": ["identity-aware proxy", "identity aware proxy", "SSO for internal apps", "SSO for self-hosted apps", "protect internal apps with SSO", "identity-based access to internal apps", "identity-aware access"],
     "ja": ["認証プロキシで社内", "社内アプリを SSO で保護", "社内アプリに SSO", "社内サイトを SSO で保護", "社内アプリへのアクセス制御", "社内アプリに認証を追加", "セルフホストアプリに SSO"]
+  },
+  "custom-tcp-proxy": {
+    "en": ["custom TCP proxy", "TCP reverse proxy", "proxy custom TCP", "proxy a TCP service", "proxy a TCP application", "proxy an MQTT broker"],
+    "ja": ["独自 TCP", "TCP リバースプロキシ", "TCP サービスを中継", "TCP 通信を中継", "MQTT ブローカーを保護"]
+  },
+  "public-http-tunnel": {
+    "en": ["outbound HTTP tunnel", "outbound HTTPS tunnel", "publish a private HTTP service", "publish a local web service", "tunnel a web application", "HTTP service through an outbound tunnel", "HTTP service through outbound tunnel"],
+    "ja": ["Web アプリをトンネルで公開", "HTTP サービスをトンネル", "外向き接続で公開", "外向きの接続で公開"]
+  },
+  "public-web-search": {
+    "en": ["search the public web", "live web search", "open web search", "public web search", "web search API", "search the internet", "external search providers", "public web results", "search the open web"],
+    "ja": ["公開 Web 検索", "公開ウェブ検索", "公開ウェブを検索", "インターネット全体を検索", "インターネットを検索", "Web 全体を検索", "ウェブ全体を検索"]
+  },
+  "web-search-routing": {
+    "en": ["route web search requests", "web search gateway"],
+    "ja": ["Web 検索のリクエストを中継", "ウェブ検索用のゲートウェイ"]
+  },
+  "browser-automation": {
+    "en": ["browser automation", "automate a browser", "automate browser", "control a browser", "run Playwright", "run Puppeteer", "Playwright in the cloud", "remote browser control"],
+    "ja": ["ブラウザを自動操作", "ブラウザーを自動操作", "ブラウザの自動操作", "ブラウザーの自動操作", "Playwright を実行", "Puppeteer を実行"]
   },
   "object-lifecycle": {
     "en": ["object lifecycle", "bucket lifecycle", "object expiration", "expire objects", "expire old objects", "expire bucket objects", "automatic object deletion"],

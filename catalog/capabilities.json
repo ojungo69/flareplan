@@ -25,6 +25,7 @@
   { "id": "browser-page-export", "label_en": "Render a web page to a screenshot or PDF", "label_ja": "ブラウザーによるページの画像化と PDF 出力" },
   { "id": "image-transformation", "label_en": "Image resizing, cropping and compression", "label_ja": "画像のリサイズ、切り抜きと圧縮" },
   { "id": "video-streaming", "label_en": "Live and on-demand video delivery", "label_ja": "動画のライブ配信とオンデマンド配信" },
+  { "id": "video-storage", "label_en": "Store recorded video for playback", "label_ja": "配信用の録画映像を保存" },
   { "id": "form-bot-check", "label_en": "Bot checks on web forms", "label_ja": "フォームへの自動送信対策" },
   { "id": "static-site-form-handler", "label_en": "Handle submissions alongside an existing static site", "label_ja": "既存の静的サイトでフォームの送信を処理" },
   { "id": "transactional-email", "label_en": "Outbound transactional email", "label_ja": "トランザクションメールの送信" },
@@ -39,9 +40,15 @@
   { "id": "database-time-travel", "label_en": "Restore a database to a point in time", "label_ja": "データベースを指定時点に復元" },
   { "id": "object-event-notifications", "label_en": "Notify a queue of object changes", "label_ja": "オブジェクトの変更をキューに通知" },
   { "id": "signed-object-upload", "label_en": "Upload directly with a presigned PUT URL", "label_ja": "署名付き URL で直接アップロード" },
+  { "id": "signed-object-download", "label_en": "Download one object with a presigned GET URL", "label_ja": "署名付き GET URL でファイルを配布" },
   { "id": "search-for-agents", "label_en": "Publish a search endpoint for AI agents", "label_ja": "AI エージェント向けに検索機能を公開" },
   { "id": "preview-deployments", "label_en": "Preview a branch or pull request", "label_ja": "ブランチやプルリクエストのプレビュー" },
   { "id": "origin-failover", "label_en": "Fail over to a healthy origin pool", "label_ja": "正常なオリジンプールへの切り替え" },
   { "id": "identity-aware-access", "label_en": "Protect self-hosted web apps with identity checks", "label_ja": "自社運用のウェブアプリへのアクセスを本人確認で制御" },
-  { "id": "object-lifecycle", "label_en": "Expire stored objects by age and prefix", "label_ja": "経過日数とプレフィックスでオブジェクトを自動削除" }
+  { "id": "object-lifecycle", "label_en": "Expire stored objects by age and prefix", "label_ja": "経過日数とプレフィックスでオブジェクトを自動削除" },
+  { "id": "custom-tcp-proxy", "label_en": "Proxy a custom TCP service with an IP or DNS origin", "label_ja": "IP または DNS で指定した独自 TCP サービスを中継" },
+  { "id": "public-http-tunnel", "label_en": "Publish an HTTP service through an outbound connector", "label_ja": "外向きの接続で HTTP サービスを公開" },
+  { "id": "public-web-search", "label_en": "Search the public web from an application", "label_ja": "アプリケーションから公開ウェブを検索" },
+  { "id": "web-search-routing", "label_en": "Route Web Search API requests through a gateway", "label_ja": "Web Search API のリクエストをゲートウェイで中継" },
+  { "id": "browser-automation", "label_en": "Control a remote browser with scripts", "label_ja": "リモートブラウザをスクリプトで操作" }
 ]

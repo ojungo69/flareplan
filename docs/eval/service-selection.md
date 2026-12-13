@@ -1,10 +1,15 @@
 # Service selection study
 
-The most useful improvement in these checks was to **split a complex request into short, product-neutral jobs**.
+On December 13 the first option contained all expected product IDs on **31 of 32 known requests**,
+with and without role phrases. We used these cases during development. A hit does not establish whether
+the customer's plan covers the design or the integration works. The [paired agent study](#what-did-an-agent-choose)
+below is a separate experiment with earlier releases.
+
+Splitting a complex request into short, product-neutral jobs still helps trace missing evidence.
 On 16 additional requests in the v0.5 series, one conditional design named all the expected services in 4 cases using the original
 wording and 11 when an agent also supplied the jobs. These counts measure candidate discovery. They cannot
 establish whether a deployment is safe, affordable or the best design. The
-[v0.6.0 regression check](#does-familiar-background-change-the-result) also varies what the prompt says
+[regression check](#does-familiar-background-change-the-result) also varies what the prompt says
 about familiar products. We retain the earlier studies below.
 
 ## What did an agent choose?
@@ -125,6 +130,18 @@ See the [input construction and counters](../../evals/selection/README.md#famili
 | 0.6.0, original with extra current products | 27/32 | 24/32 | 24/32 |
 | 0.6.0, original plus roles | 31/32 | 29/32 | 29/32 |
 | 0.6.0, roles with preface, postscript or extra products, each | 31/32 | 29/32 | 29/32 |
+| December 13, original or extra current products | 31/32 | 31/32 | 31/32 |
+| December 13, preface or postscript | 30/32 | 31/32 | 31/32 |
+| December 13, roles in all four variants | 31/32 | 31/32 | 31/32 |
+
+The one exact-ID miss in the December 13 results is p08. FlarePlan returns the narrower Access
+policies ID instead of its parent. This also counts as one extra product ID. In t09, the added background
+text displaces a target from the listings. The first design still covers the queue and page rendering.
+The update adds two network roles and uses the intent behind a staged rollout, a failed-job destination,
+a private download, a signup check or admission during a demand spike. It uses no case IDs at runtime.
+All eight runs completed without input errors.
+
+### What changed in 0.6.0?
 
 For example, the earlier version offered a queue for retrying failed jobs before the option that could
 also render a page. The later version shows both jobs together first. Each can still have unresolved
@@ -153,6 +170,16 @@ We inspected these cases during development, including the new tests for Pages, 
 The counts cannot establish accuracy on unseen tasks or a change in the final decision a model would make.
 The check reports extra product IDs separately. It does not test live availability or integration.
 The paired agent pilot above remains the comparison with official tools.
+
+## Twenty focused regression requests
+
+We recorded [20 more public inputs](../../evals/selection/workload-cases.json) before implementing the new
+roles. Thirteen exercise known gaps in public web search, TCP and HTTP origins, browser control or
+email. Seven cover adjacent cases where those services could be unnecessary. The prior code found
+all target IDs in the first design on the seven controls. This checkout does so for all 20, both with and
+without role phrases. We observed no additional product in those 40 first designs. The tests separately
+check missing citations, explicit exclusions, connections to the wrong kind of origin, stage conflicts and
+unverified account access. See the [reproduction steps](../../evals/selection/README.md#workload-cases).
 
 For coverage of the live indexes and Blog windows, see the [public source audit](product-coverage.md).
 For the earlier six-task study of review quality, see the [B/C comparison](bc-comparison.md).

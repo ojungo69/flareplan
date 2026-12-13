@@ -19,6 +19,18 @@ const loadedProgram = new RegExp(runtimeJa);
 const declineNoun = "む(?:こと|予定|計画|つもり|方針|必要)[はがも]?(?:しない|しません|ない|ありません|ございません)";
 const declinedRuntime = new RegExp(runtimeJa + "(?:まない(?!といけ)|まず|みません|" + declineNoun + ")", "g");
 const signals = [
+  ["public-web-search", "(?:(?:public|live|open) )?web search(?:es| api)?|search (?:the )?(?:(?:open|public) web|internet|web)|external search providers?", "(?:公開)?(?:web|ウェブ) ?(?:検索|を検索)|インターネット(?:全体)?(?:を|の)検索|外部検索(?:プロバイダ[ー]?)?"],
+  ["model-gateway", "(?:cloudflare )?ai gateway", "ai *(?:gateway|ゲートウェイ) *(?:[はを]?(?:使用|利用))?"],
+  ["identity-aware-access", "sign[ -]?in|log[ -]?in|identity[- ]aware (?:access|proxy)|identity provider|sso", "認証(?:プロキシ|プロバイダー?)?|サインイン|ログイン|sso"],
+  ["search-for-agents", "(?:web)?site search|search for agents|agent-discoverable search", "サイト内検索|エージェント向けの検索"],
+  ["inbound-email", "inbound emails?|incoming emails?|receive emails?|email forwarding", "受信メール|メール受信|メール転送"],
+  ["transactional-email", "(?:send(?:ing)? )?(?:transactional |outbound )(?:emails?|mail)|send(?:ing)? (?:emails?|mail)", "(?:トランザクション)?メール(?:の送信|送信|を送信)"],
+  ["signed-object-download", "(?:pre[- ]?)?signed (?:get|download)(?: urls?| links?)?|(?:temporary|short[- ]lived|expiring) download (?:urls?|links?)", "(?:署名|期限)付き(?:の| )?(?:ダウンロード|ゲット|get)(?: ?url|リンク)?"],
+  ["signed-object-upload", "(?:pre[- ]?)?signed (?:put|uploads?)(?: urls?)?", "署名付き ?(?:アップロード|put)(?: ?url)?"],
+  ["video-storage", "(?:video )?recordings?|recorded(?: videos?)?|video storage|storage of video|video on demand", "録画|動画の保存"],
+  ["browser-automation", "browser automation|automate (?:a |the )?browser|run (?:playwright|puppeteer)", "ブラウザー?[をの]自動操作"],
+  ["custom-tcp-proxy", "(?:(?:custom|public) )?tcp (?:reverse )?proxy|spectrum", "(?:独自)?tcp ?(?:プロキシ|リバースプロキシ)|spectrum"],
+  ["public-http-tunnel", "(?:cloudflare |outbound )?(?:https? )?tunnel|(?:install|run|operate) (?:an? )?(?:(?:tunnel|outbound) )?connector|outbound connections?", "(?:cloudflare )?tunnel|トンネル|コネクタ(?:を運用|の設置)?|外向き接続"],
   ["runtime-worker-loading", runtime + "|dynamic workers?|dynamic worker loading", "動的な ?worker|コードの実行時読み込み"],
   ["queue", "queues?|queuing", "キュー|非同期キュー"],
   ["object-lifecycle", "expire (?:stored |old )?objects?|object expiration|bucket lifecycle", "(?:オブジェクト[のを]|バケットの)?自動削除"],
@@ -39,7 +51,8 @@ const ja = new RegExp("(?:メッセージ[をの](?=要約|翻訳|分類))?(?:" 
   ")[はがをも]?(?:不要|禁止|不可|いらない|要らない|必要(?:ない|ありません|なし)|使わない|なしで|しない(?!といけ|となら)|しません)", "g");
 
 function negated(before: string) {
-  const prefix = before.replace(/(?: (?:(?:need|want)(?: to)?|require|use|using|add|adding|any|a|new|another)){1,4} $/, " ");
+  const prefix = before.replace(/\b(need|want) to /g, "$1 ")
+    .replace(/(?: (?:need|want|require|use|using|add|adding|allow|establish|send|issue|any|a|new|another)){1,4} $/, " ");
   return /\b(?:no|never|without|avoid|not|don't|doesn't|cannot|can't) $/.test(prefix);
 }
 
@@ -55,8 +68,9 @@ function exclude(text: string) {
   const english = text.replace(en, (word: string, ...args: (string | undefined | number)[]) => {
     const offset = args[signals.length] as number;
     const before = text.slice(Math.max(0, offset - 60), offset);
-    const joined = end >= 0 && /^ *(?:,|and|or|nor) *$/.test(text.slice(end, offset));
-    const trailing = /^ (?:is|are) (?:not (?:needed|required|allowed)|unnecessary)/.test(text.slice(offset + word.length));
+    const after = text.slice(offset + word.length);
+    const joined = end >= 0 && /^ *(?:,|and|or|nor) *$/.test(text.slice(end, offset)) && !/^ +instead\b/.test(after);
+    const trailing = /^ (?:is|are) (?:not (?:needed|required|allowed)|unnecessary|prohibited|forbidden)\b/.test(after);
     if (!trailing && !joined && !negated(before)) return word;
     end = offset + word.length;
     excluded.add(signals[args.findIndex(arg => typeof arg === "string")]![0]);
@@ -86,6 +100,7 @@ function storageRoles(caps: Set<string>, text: string) {
   if (/\bgit (?:remote|server|hosting|history)|gitリポジトリ/.test(text)) caps.add("git-compatible-repositories");
   if (/\bsqlite\b|\bsql joins?\b|リレーショナル/.test(text)) caps.add("sql-relational");
   if (/\bs3 (?:put|get|api)|object store|オブジェクトストレージ|バケット/.test(text) || storesInR2(text)) caps.add("object-storage");
+  if (/\b(?:temporary|expiring|short[- ]lived) (?:s3[- ]compatible )?download (?:links?|urls?)\b/.test(text)) caps.add("signed-object-download");
   const recovery = text.split(/[.!?。！？]/).some(sentence =>
     /\bd1\b|database|データベース/.test(sentence) && /restore|recover|undo|roll(?:ing)? .{0,32}back|復旧|巻き戻|復元/.test(sentence));
   if (recovery) caps.add("database-time-travel");
@@ -119,7 +134,7 @@ function eventRoles(caps: Set<string>, text: string) {
   const history = /retained|replay|catch up|from the beginning|履歴|最初から|読み直|遡って/.test(text);
   const readers = /readers?|consumers?|subscri|own pace|チーム|購読|複数の読み手|別のペース/.test(text);
   if (events && history && readers) caps.add("durable-event-replay");
-  const line = /visitors?|来客|訪問者/.test(text) && /place in line|estimated wait|admission|待ち時間|入場/.test(text);
+  const line = /visitors?|来客|訪問者|閲覧者|参加者/.test(text) && /place in line|estimated wait|admission|待ち時間|入場/.test(text);
   if (line || /virtual queue|queue visitors|waiting (?:room|page)|順番待ち|待合室|待機ページ/.test(text)) caps.add("visitor-admission");
   if (caps.has("visitor-admission") && !/jobs?|messages?|background|メッセージ|非同期処理/.test(text)) caps.delete("async-messaging");
   if (caps.has("visitor-admission") && !/cron|scheduled (?:worker|job)|ジョブ|定期実行/.test(text)) {
@@ -127,10 +142,25 @@ function eventRoles(caps: Set<string>, text: string) {
   }
 }
 
+function operationalRoles(caps: Set<string>, text: string) {
+  if (/再試行|リトライ/.test(text) && /失敗.{0,18}別の.{1,12}(?:残|保管|移|送)/.test(text)) {
+    caps.add("async-messaging");
+    caps.add("dead-letter");
+  }
+  const rollout = /再?デプロイ(?:なし|せず|不要)|without (?:a )?redeploy/.test(text);
+  const cohort = /\d ?% ?(?:だけ|のみ|に|の(?:利用者|ユーザー|店舗)|of (?:the )?(?:users|customers))/.test(text);
+  if (rollout && cohort && /対象|店舗|加盟店|利用者|ユーザー|users?|customers?/.test(text)) caps.add("feature-rollout");
+}
+
+function requestsStorage(text: string) {
+  return sentences(text).some(s => /recorded|録画|収録済み/.test(s) && /video|動画|映像|stream recorded/.test(s));
+}
+
 function deliveryRoles(caps: Set<string>, text: string) {
   if (/video|動画/.test(text) && /playback|bitrate|transcod|字幕|画質|再生/.test(text)) caps.add("video-streaming");
+  if (requestsStorage(text)) caps.add("video-storage");
   if (requestsImageWork(text)) caps.add("image-transformation");
-  if (/forms?|フォーム/.test(text) && /spam|bots?|captcha|自動投稿|ボット/.test(text)) caps.add("form-bot-check");
+  if (/\bforms?\b|フォーム/.test(text) && /spam|bots?|captcha|automated junk|自動投稿|ボット/.test(text)) caps.add("form-bot-check");
   if (/embedded bot (?:check|detection|protection)/.test(text) && /token (?:verification|validation)/.test(text)) caps.add("form-bot-check");
   if (/ウィジェット|widget/.test(text) && !/vector|ベクトル|類似検索|embedding model/.test(text)) caps.delete("vector-similarity-search");
   const previewLink = text.split(/[.!?。！？]/).some(sentence =>
@@ -159,13 +189,40 @@ function accessRoles(caps: Set<string>, text: string) {
 }
 
 function searchRoles(caps: Set<string>, text: string) {
+  if (caps.delete("web-search-routing")) caps.add("public-web-search");
   if (/\b(?:ai|language) model routing\b|\broute (?:language )?model requests\b|(?:言語|ai *)モデル[^。！？.]{0,45}(?:ルーティング|振り分け)/.test(text)) {
     caps.add("model-gateway");
+  }
+  // A public web search for agents is not a site's "Search for Agents" endpoint.
+  const separate = text.replace(/\bweb search for agents\b/g, "");
+  if (caps.has("public-web-search") && !/search for agents|site search|search endpoint|well-known|サイト内|検索エンドポイント/.test(separate)) {
+    caps.delete("search-for-agents");
+    return;
   }
   if (!/agents?|エージェント/.test(text) || !/search|検索/.test(text)) return;
   if (/discover|well-known|自動発見|自動検出/.test(text)) caps.add("search-for-agents");
 }
 
+
+const transport = /\b(?:tcp|mqtt)\b|独自 ?tcp/;
+const sentences = (text: string) => text.split(/[.!?。！？;]| and (?:a |an )?(?:independent|separate) /);
+
+function originRoles(caps: Set<string>, text: string) {
+  const proxy = /reverse proxy|behind cloudflare|hide (?:its|the) origin|protect (?:an?|the|our) (?:public )?(?:mqtt|tcp)/;
+  const parts = sentences(text);
+  const implied = /\breverse proxy (?:in front of|for) (?:it|that service)\b/.test(text) ||
+    (/\bmqtt broker\b/.test(text) && /\bin front of (?:the|that|our) broker\b/.test(text));
+  if (parts.some(s => transport.test(s) && (proxy.test(s) || implied))) caps.add("custom-tcp-proxy");
+  const http = parts.filter(s => !transport.test(s)).join(" ");
+  if (http) tunnelRole(caps, http);
+}
+
+function tunnelRole(caps: Set<string>, text: string) {
+  const published = /publish|public (?:host(?:name)?|domain)|expose (?:the|a|our)|公開/.test(text);
+  const local = /behind (?:carrier )?nat|no public ip|outbound(?:[- ]only)? (?:connection|connector|traffic|tunnel)|without opening inbound|外向き|グローバル ?ip/.test(text);
+  const httpTunnel = /\btunnel\b/.test(text) && /\b(?:https?|web (?:apps?|applications?|services?))\b/.test(text);
+  if ((published || httpTunnel) && local) caps.add("public-http-tunnel");
+}
 
 function shellCommand(text: string) {
   return /\b(?:shells?|terminals?|command line|file ?systems?|binaries|linux)\b/.test(text) ||
@@ -193,7 +250,9 @@ function specificRoles(capabilities: Set<string>, text: string, requireShell: bo
   executionRoles(capabilities, text, requireShell);
   storageRoles(capabilities, text);
   eventRoles(capabilities, text);
+  operationalRoles(capabilities, text);
   searchRoles(capabilities, text);
+  originRoles(capabilities, text);
   accessRoles(capabilities, text);
   deliveryRoles(capabilities, text);
   if (capabilities.has("external-db-acceleration") && !/new database|another database|新規データベース/.test(text)) capabilities.delete("sql-relational");
@@ -217,13 +276,49 @@ interface Context {
   embeddings?: ReturnType<typeof embeddingPolicy>;
 }
 
+function otherTransport(text: string) {
+  const worker = /\b(?:workers? origins?|workers? as (?:the )?origin|to a worker)\b/.test(text) || /workers? ?(?:を)?オリジン/.test(text);
+  return worker || /\b(?:ssh|rdp|minecraft|outbound tcp)\b/.test(text);
+}
+
+function collectionOnly(text: string) {
+  const site = text.replace(/\b(?:our |this |the )(?:own )?(?:web)?site\b/g, "site");
+  const collection = /\b(?:site|knowledge base|(?:our|private|internal) documents?|private collection|internal wiki)\b|サイト内|社内文書|内部資料|ナレッジベース/;
+  return collection.test(site) && /\bonly\b|(?:restricted|limited) to|だけ|のみ|限定/.test(text);
+}
+
+function outsideScope(text: string) {
+  const parts = sentences(text);
+  const blocked: string[] = [];
+  const tcp = parts.filter(s => transport.test(s));
+  if (tcp.length ? tcp.every(otherTransport) : otherTransport(text)) blocked.push("custom-tcp-proxy");
+  if (/connector (?:cannot|can't) be (?:run|installed)|コネクタ(?:の設置|[はをが]運用)(?:できない|できません)/.test(text)) blocked.push("public-http-tunnel");
+  if (parts.some(collectionOnly) && !parts.some(s => !collectionOnly(s) && /\b(?:web search|public web|the internet)\b|公開ウェブ|インターネット全体/.test(s))) {
+    blocked.push("public-web-search");
+  }
+  return blocked;
+}
+
+const scoped = new Set(["public-web-search", "custom-tcp-proxy", "public-http-tunnel", "browser-automation",
+  "model-gateway", "identity-aware-access", "transactional-email", "inbound-email", "search-for-agents",
+  "signed-object-download", "signed-object-upload", "video-storage"]);
+
+function blockedFeatures(terms: string[]) {
+  const blocked = new Set(terms.filter(id => scoped.has(id)));
+  if (blocked.has("public-web-search") || blocked.has("model-gateway")) blocked.add("web-search-routing");
+  return blocked;
+}
+
 function requestPart(text: string, declined: string[] = []) {
   const original = text.normalize("NFKC").toLowerCase().replace(/\s+/g, " ");
   const part = exclude(original);
   const goal = requestedOperations(part.goal, declined);
   const restricted = goal !== part.goal || !!part.assigned.length || operations.some(([name]) => part.excluded.includes(name));
   const onlyDeclined = restricted && entirelyDeclined(original, [...declined, ...part.excluded, ...part.assigned.map(a => a.name)]);
-  return { original, ...part, goal, restricted, onlyDeclined };
+  const blocked = blockedFeatures([...declined, ...part.excluded, ...outsideScope(goal)]);
+  // A separate recorded-video job can coexist with a live stream that must not be recorded.
+  if (!declined.includes("video-storage") && requestsStorage(goal)) blocked.delete("video-storage");
+  return { original, ...part, goal, restricted, onlyDeclined, blocked };
 }
 
 function parsePart(part: ReturnType<typeof requestPart>, context: Context) {
@@ -232,10 +327,12 @@ function parsePart(part: ReturnType<typeof requestPart>, context: Context) {
   const embeddings = context.embeddings ?? embeddingPolicy([part]);
   const externalHandler = !!context.externalHandler || excluded.includes("pages-handler");
   let comparison = new Set<string>();
+  let declinedFeature = false;
   const terms = localQuery(goal, (caps, phrase) => {
     specificRoles(caps, phrase, shell);
     modelWork(caps, phrase, part.restricted);
     embeddings.refine(caps, phrase);
+    for (const id of part.blocked) if (caps.delete(id)) declinedFeature = true;
     if (excluded.includes("image-transformation")) caps.delete("image-transformation");
     if (context.keepObjects) caps.delete("object-lifecycle");
     comparison = checkImplementations(caps, phrase, !!context.existingKV);
@@ -247,9 +344,10 @@ function parsePart(part: ReturnType<typeof requestPart>, context: Context) {
   const ga = gaEnglish.test(goal) || gaJapanese.test(original) ||
     /no [^.。]{0,55}(?:previews|experimental features)|ベータ(?:機能)?[はを]避け/.test(goal);
   const services = new Map([["queue", "queues"], ["workflow", "workflows"], ["shell", "sandbox"], ["preview-deployments", "pages"],
-    ["model-inference", "workers-ai"],
+    ["public-web-search", "web-search"], ["custom-tcp-proxy", "spectrum"], ["public-http-tunnel", "tunnel"],
+    ["model-gateway", "ai-gateway"], ["model-inference", "workers-ai"],
     ["video-streaming", "stream"], ["image-transformation", "images"], ["git", "artifacts"], ["runtime-worker-loading", "dynamic-workers"]]);
-  const omit = new Set(excluded.flatMap(signal => {
+  const omit = new Set([...excluded, ...part.blocked].flatMap(signal => {
     const product = services.get(signal);
     if (!product) return [];
     return [product, product === "sandbox" ? "product:sandboxes" : "product:" + product];
@@ -257,7 +355,7 @@ function parsePart(part: ReturnType<typeof requestPart>, context: Context) {
   const database = /\b(postgres(?:ql)?|mysql)\b/.test(goal) || terms.capabilities.has("external-db-acceleration");
   const external = database && /existing|keep|authorit|no migration|移行せず|移行しない|既存|正本/.test(goal);
   const overlaps = /overlapping intervals|任意の時間|時間帯の重複/.test(goal);
-  return { ...terms, excluded, ga, omit, external, overlaps, shell, comparison, imageFlow: imageFlow(goal),
+  return { ...terms, excluded, ga, omit, external, overlaps, shell, comparison, declinedFeature, imageFlow: imageFlow(goal),
     suppliedVectors: embeddings.suppliedVectors, declinedEmbedding: embeddings.declined(goal),
     declinedModel: !terms.capabilities.size && (part.onlyDeclined || embeddings.onlyDeclined(goal)),
     formConflict: !!context.formConflict, externalHandler };
@@ -288,7 +386,8 @@ export function splitGoal(query: string, phrases: string[], ga?: boolean, curren
   const existingPages = current.includes("pages");
   const existingKV = current.includes("kv");
   const original = requestPart(query);
-  const duties = phrases.map(text => requestPart(text, [...original.excluded, ...assignedRoles(text, original.assigned)]));
+  const inherited = [...original.excluded.filter(id => !scoped.has(id)), ...original.blocked];
+  const duties = phrases.map(text => requestPart(text, [...inherited, ...assignedRoles(text, original.assigned)]));
   const [originalForms, ...roleForms] = formPolicy([original, ...duties].map(part => part.original));
   const embeddings = embeddingPolicy([original, ...duties]);
   const goal = parsePart(original, { ...originalForms, existingKV, existingPages, embeddings });

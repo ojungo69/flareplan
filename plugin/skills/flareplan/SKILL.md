@@ -44,6 +44,8 @@ Before choosing, make two independent comparisons.
   an existing system of record and identify its other writers. Read `check_existing` before adding a dependency.
   Compare `mapped_role_indexes` and `unmapped_role_indexes` on the baseline and on each option. A partial
   option can be useful on its own. Identify a single design for all required jobs or state the remaining gap.
+  Check `required_products` and `access.for_capability`. Keep plan changes and purchases separate.
+  A service can require both. A missing dependency cannot be replaced by a citation for another role.
 - Search independently for a different implementation. Use `archive: true` when launch coverage matters.
   Inspect `emerging.investigations` for a less familiar alternative, even if the current stack works.
   Keep the other components fixed. Resolve the announcement and document references in `untrusted`.

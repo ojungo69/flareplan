@@ -1,4 +1,4 @@
-# Product research coverage, December 12, 2026
+# Product research coverage, December 13, 2026
 
 The public CLI read the Docs Directory (142 entries), the documentation index (113 entries), and the
 commercial portfolio (68 entries). The documentation sources shared 106 roots. The resulting inventory
@@ -34,9 +34,11 @@ a follow-up Action for every listing-only result.
 
 ### Check the cited facts
 
-On December 12 at 23:21 UTC, the v0.6.0 check confirmed 161 distinct quotations across 105 source URLs.
-The 31 products with documented capabilities, gaps or recorded stages cite 102 passages. The 29 products
-with plan mappings cite 51 passages. Three are shared. Eleven more citations cover integration examples.
+On December 13 at 13:23 UTC, the check confirmed 177 distinct quotations across 113 source URLs.
+The 34 products with documented capabilities, gaps or recorded stages cite 117 passages. The 33 products
+with plan mappings cite 57 passages, eight of them shared with the first group. Twelve citations cover
+integration examples, including one already required by Web Search. The preceding v0.6.0 check confirmed
+161 quotations across 105 pages.
 The check compared both passage and context. The earlier v0.5 check at 19:09 UTC confirmed 150 citations
 across 95 pages. Two D1 quotes include a text-style selector on an external-link arrow. The displayed version of
 the arrow omits the selector and carries `link_marker_normalized: true`. The original text is still compared
@@ -66,6 +68,10 @@ once, including cases with two acceptable products. A product family and a child
 | Independent requests, 89c1d03 | 28 | 3 | 5 | 6 |
 | Independent requests, v0.5.0 | 28 | 13 | 18 | 20 |
 | Short English topics for the same 28, v0.5.0 | 28 | 18 | 19 | 22 |
+
+Repeating this check on December 13 produced the same counts as v0.5.0 for all three inputs. This
+measures the listing search in isolation. [Option selection](service-selection.md) also checks which
+products appear together in a design.
 
 The [development sample](../../evals/shortlist/development.json) was written separately from the initial
 implementation. We saw its misses and used them to improve search vocabulary. The second author wrote the
@@ -106,8 +112,8 @@ The tests include unrecognized links, missing sources, clipped product names, in
 unrelated change to a similarly named product. Their success does not measure recall on future releases.
 
 The package includes English and Japanese workload phrases for all 217 listing IDs. The live listing indexes
-remain searchable for newly added products. The reviewed capability catalog covers 31 products and 45
-capabilities. Its [vocabulary regression](../../test/discover/catalog.test.ts) checks 595 expressions, counting
+remain searchable for newly added products. The reviewed capability catalog covers 34 products and 52
+capabilities. Its [vocabulary regression](../../test/discover/catalog.test.ts) checks 669 expressions, counting
 duplicates once per capability. That test checks the tool's own vocabulary independently of the samples above.
 
 For the requirement `同じ予約枠の二重予約を防ぐ`, a live v0.5.0 comparison with `--verify` checked nine
@@ -122,6 +128,11 @@ decision's original reason for rejecting KV travels with the impact. In a separa
 contains the quote but its context has changed. That case asks for review without asserting the product changed.
 
 ## Blog and release announcements
+
+The December 13 audit saw 3,716 Blog sitemap references. It examined 32 articles, 100 Changelog
+entries and 500 Wrangler releases. December 11 was the most recent publication day in the Blog and
+Changelog samples. All three readers reported incomplete historical coverage. An absence in this
+sample says nothing about earlier releases.
 
 The 0.4.0 public CLI also checked for announcements on December 12. The recent Blog RSS held 20 items. Searching their titles and summaries for `packfiles` found zero matches. Searching the visible article text in the same feed found one. The result identified a body match in Cloudflare's December 10 article about scaling Git storage. [Cloudflare Blog article](https://blog.cloudflare.com/scaling-artifacts-to-40-million-repos/)
 

@@ -242,6 +242,21 @@ ga_only: true
 | `comparison_only_capabilities` | When present, which proposed implementations have supporting material to investigate without making them a requirement? |
 | `actions` | What would confirm a condition or allow a candidate to be deferred? |
 
+Read `access.for_capability` when present. A product may be available on a plan while a specific use
+requires a different subscription or an add-on. A product can therefore appear in both `plan_changes`
+and `purchases`. A listing does not reveal whether the user already paid, has unused capacity or was
+invited to a private beta.
+
+For example, [Web Search](https://developers.cloudflare.com/web-search/how-to-use/) returns public
+results through AI Gateway. Search inside a controlled collection is a different job. For
+[Spectrum](https://developers.cloudflare.com/spectrum/protocols-per-plan/), check the origin and
+protocol before using the custom TCP row. For [R2 downloads](https://developers.cloudflare.com/r2/api/s3/presigned-urls/),
+check whether repeated downloads until expiry and an S3 API hostname are acceptable.
+
+When reviewing a saved proposal, each `capability_facts` row with `required_by` names a required
+component. A supporting judgment on a must requirement needs evidence for the primary capability
+and every such component. An empty fact list leaves an evidence gap.
+
 ### Compare a change to one job
 
 Suppose the project already has Sandbox and Artifacts. For the jobs `isolated code execution` and
