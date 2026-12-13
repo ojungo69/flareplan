@@ -9,14 +9,15 @@ const migrationJa = new RegExp(japanese.source, "g");
 // A question can coordinate several choices. New instructions in the same sentence
 // have their own force, even when the earlier move was optional.
 function confirmedMoves(sentence: string) {
-  const question = /\b(?:(?:should|could|would|do) (?:we|i)\b|(?:worth|benefit|advantage)\b|(?:would|could) $)/;
+  const question = /\b(?:(?:should|could|would|do|must) (?:we|i)\b|(?:whether|worth|benefit|advantage)\b|(?:would|could) $)/;
+  const newClause = /\b(?:but|however)\b|(?:,|\b(?:and|given that|because|since)) (?:we|i) (?:must|shall|will|have to)\b/;
   const joined = /^[, ]*(?:(?:and|or) (?:then |also )?)?$/;
   let end = 0;
   let considering = false;
   return sentence.replace(migrationEn, (term: string, index: number) => {
     const before = sentence.slice(end, index);
-    // An aside can contain commas. Only a new instruction ends the question.
-    const local = before.split(/\b(?:but|however|(?:we|i) (?:must|shall|will))\b|(?:,| and) (?:we|i) have to\b/).at(-1)!;
+    // "Whether we must move" asks a question. Only a new clause can establish a separate duty.
+    const local = before.split(newClause).at(-1)!;
     considering = question.test(local) || /^ *is (?:an? |the )?$/.test(local) || (considering && joined.test(before));
     end = index + term.length;
     return considering ? "" : term;
@@ -189,7 +190,7 @@ function schedules(sentence: string) {
 }
 
 function scheduleIntent(clause: string, caps: Set<string>) {
-  const declined = /\b(?:no|avoid|without|stop|never|don't|do not) (?:(?:running|add|need|need for) )?(?:a )?(?:cron|daily|nightly|scheduled|periodic)/;
+  const declined = /\b(?:no|avoid|without|stop|never|don't|do not) (?:(?:run|running|add|need|need for) )?(?:a )?(?:cron|daily|nightly|scheduled|periodic)/;
   const declinedJa = /(?:毎晩|定期)[^。！？]{0,24}(?:不要|せず|やめ|避け|なし|余裕がない|したくない)/;
   if (declined.test(clause) || declinedJa.test(clause)) return "declined";
   // A separate invoice or report still needs its own schedule. Only demote a generic

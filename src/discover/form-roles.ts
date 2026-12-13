@@ -20,11 +20,15 @@ function declinesBackend(before: string, after: string) {
 const subject = /^(?:(?!(?:and|or|but|with|for|on|by|to) )[a-z0-9+-]+ ){0,4}(?:forms?|submissions?)\b/;
 const predicate = /^(?:handles?|receives?|process(?:es)?|accepts?) /;
 const formVerb = "(?:受付|処理|受け付け)(?!しない(?!といけ|となら)|しません|ない|ません)";
-const receives = new RegExp("^[でがは][^。、]{0,16}フォーム[をの]" + formVerb);
-const japaneseHandler = new RegExp("フォーム.{0,8}" + formVerb);
+// The object of 処理 must be the form or its submission. フォームのスパム処理 is a separate job.
+const submission = "フォーム(?:の?送信(?:内容|データ|先)?)?";
+const japaneseHandler = new RegExp(submission + "[をのは]?" + formVerb);
+const receives = new RegExp("^[でがは][^。、]{0,16}" + japaneseHandler.source);
+const sentForm = new RegExp("(?:" + submission + "|送信先)[をはのが]?$");
+const recipient = new RegExp("^(?:に送信|で" + formVerb + ")");
 
 export function wantsFormHandler(text: string) {
-  return /form handler|handle form submissions/.test(text) || japaneseHandler.test(text);
+  return /form handler|handle form submissions/.test(text) || japaneseHandler.test(text.replaceAll(" ", ""));
 }
 
 function handlesForms(before: string, after: string) {
@@ -32,8 +36,8 @@ function handlesForms(before: string, after: string) {
   const action = after.replace(/^(?:already|still|must|should|will) /, "").replace(/^continue to /, "");
   const handles = predicate.test(action) && subject.test(action.replace(predicate, ""));
   const keep = /\b(?:keep|use|retain)$/.test(before) && after.startsWith("for ") && subject.test(after.slice(4));
-  return sendsFormTo(before) || handles || keep || receives.test(after) || /(?:フォームの)?送信先[はを]$/.test(before) ||
-    (/フォーム|送信先/.test(before) && /^(?:に送信|で(?:受付|処理|受け付け))/.test(after));
+  return sendsFormTo(before) || handles || keep || receives.test(after.replaceAll(" ", "")) || /送信先[はを]$/.test(before) ||
+    (sentForm.test(before.replaceAll(" ", "")) && recipient.test(after));
 }
 
 const generic = new Set([

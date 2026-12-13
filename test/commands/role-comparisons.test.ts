@@ -459,6 +459,10 @@ it.each([
   "Read sessions from KV by key. Would we have to move sessions to SQL?",
   "Read sessions from KV by key. Do we have to move sessions to SQL?",
   "Read sessions from KV by key. Would I have to migrate to a relational database?",
+  "Read sessions from KV by key. Should we determine whether we must move sessions to SQL?",
+  "Read sessions from KV by key. Evaluate whether I will need to move sessions to SQL.",
+  "Read sessions from KV by key. Check whether to migrate to SQL.",
+  "Read sessions from KV by key. Should we, given that sessions expire, move sessions to SQL?",
   "Read sessions from KV by key. Would we, after the next outage, need a SQL migration?",
   "Read sessions from KV by key. Should we move invoices to SQL and move sessions to SQL?",
   "Read sessions from KV by key. Should we move sessions to SQL and move invoices to SQL?",
@@ -685,6 +689,9 @@ it.each([
   "Read sessions from KV by key. Should we move invoices to SQL, but we have to move sessions to SQL.",
   "Read sessions from KV by key. We discussed whether we should move invoices to SQL, but we must move sessions to SQL.",
   "Read sessions from KV by key. Should we review costs first, given that we must move sessions to SQL?",
+  "Read sessions from KV by key. Check whether we need backups, given that we must move sessions to SQL.",
+  "Read sessions from KV by key. Should we review pricing because we must move sessions to SQL?",
+  "Read sessions from KV by key. Decide whether to update the cache, but we must move sessions to SQL.",
   "Read sessions from KV by key. Should we migrate invoices to SQL, and should we also review plans, but we must move sessions to SQL.",
   "Read sessions from KV by key. We must switch sessions to SQL but should we move invoices to SQL?",
   "Read sessions from KV by key. Should we move invoices to SQL and do we have to evaluate costs? We must move sessions to SQL.",
@@ -712,6 +719,9 @@ it.each([
   ["Expire old objects in R2. No need for a scheduled job.", "expire-objects", "r2"],
   ["Do not add a scheduled job. Expire old objects.", "expire-objects", "r2"],
   ["Expire old objects in R2 without running a nightly job.", "expire-objects", "r2"],
+  ["Expire old objects in R2 after 30 days. Do not run nightly polling.", "expire-objects", "r2"],
+  ["Expire old objects. Don't run a scheduled job.", "expire-objects", "r2"],
+  ["Wait for approval and resume. Never run a cron job.", "resumable-steps", "workflows"],
   ["Do I need a cron job to expire objects by age in the same bucket?", "expire-objects", "r2"],
   ["Expire old objects. Do I need a scheduled job to delete them?", "expire-objects", "r2"],
   ["Wait for approval and resume. Avoid scheduled polling.", "resumable-steps", "workflows"],
@@ -786,6 +796,7 @@ it.each([
 it.each([
   ["Expire old objects. Export a daily job report every night.", ""],
   ["Expire old objects in our bucket. No nightly scan and run a report every day.", ""],
+  ["Expire old objects in R2. Do not run nightly polling but export a report every day.", ""],
   ["バケットの期限切れオブジェクトを自動削除する。別途毎日売上を集計する。", ""],
   ["Wait for approval. Do I need scheduled polling? Also run the ledger reconciliation every night.", ""],
   ["Expire old objects. No nightly scan.", "scheduled backups"],
@@ -1024,18 +1035,35 @@ it.each(["受付しない", "処理しません"])("respects a rejected Pages ha
   expect(data.options.some(o => o.products.includes("pages"))).toBe(false);
 });
 
-it("does not mark a mixed role complete because only one form can move", async () => {
-  const data = await check("contact and signup form handler on Pages,form spam",
-    "Our existing backend handles contact forms.", "--current", "pages");
-  expect(data).toMatchObject({
-    form_handler_conflict: { in_query: false, role_indexes: [0] },
-    role_searches: [{ supported_by: [] }, { supported_by: ["turnstile"] }],
-    baseline: { unmapped_role_indexes: [0, 1] },
+it.each(["contact and signup form handler on Pages", "Pages handles contact and signup forms"])(
+  "does not mark a mixed role complete because only one form can move in %s", async role => {
+    const data = await check(role + ",form spam",
+      "Our existing backend handles contact forms.", "--current", "pages");
+    expect(data).toMatchObject({
+      form_handler_conflict: { in_query: false, role_indexes: [0] },
+      role_searches: [{ supported_by: [] }, { supported_by: ["turnstile"] }],
+      baseline: { unmapped_role_indexes: [0, 1] },
+    });
+    expect(data.options.find(o => o.id === "pages-form-check")).toMatchObject({
+      mapped_role_indexes: [1], unmapped_role_indexes: [0], fit: "not_assessed",
+    });
   });
-  expect(data.options.find(o => o.id === "pages-form-check")).toMatchObject({
-    mapped_role_indexes: [1], unmapped_role_indexes: [0], fit: "not_assessed",
+
+it.each(["フォームのボット対策処理のみ", "フォームのスパム処理", "フォームのボット対策を Pages で処理"])(
+  "keeps the submitted form distinct from the protection task in %s", async role => {
+    const data = await check(role, "Pagesで登録フォームを受け付ける。", "--current", "pages");
+    expect(data.inferred_capabilities).toContain("static-site-form-handler");
+    expect(data).toMatchObject({
+      role_searches: [{ inferred_capabilities: ["form-bot-check"], supported_by: ["turnstile"] }],
+    });
+    expect(data.options[0]).toMatchObject({ products: ["pages", "turnstile"], mapped_role_indexes: [0] });
   });
-});
+
+it.each(["フォームの受付", "フォームの送信内容を処理", "フォーム送信を受け付ける"])(
+  "still assigns a separate explicit form handler in %s", async role => {
+    const data = await check(role + ",フォームのスパム", "Pagesで登録フォームを受け付ける。");
+    expect(data.options[0]).toMatchObject({ products: ["pages", "turnstile"], mapped_role_indexes: [0, 1] });
+  });
 
 it("maps the only unassigned Pages handler to an unnamed form job without a declared stack", async () => {
   const data = await check("Pages Functions should handle form submissions,form spam",
