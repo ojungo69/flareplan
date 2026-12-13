@@ -8,7 +8,7 @@ import {
 } from "./model-work.ts";
 import { formPolicy, wantsFormHandler } from "./form-roles.ts";
 import { checkImplementations } from "./implementation-questions.ts";
-import { eventOutputs, eventRefusal, eventSignals } from "./event-output.ts";
+import { eventOutputs, eventRefusal, eventSignals, storageQualifier } from "./event-output.ts";
 
 // Mask only explicit exclusions, leaving goals such as "never lose messages" and "prevent duplicate writes" intact.
 const code = "(?:javascript|typescript|js|script|code|workflow|worker)";
@@ -36,7 +36,7 @@ const searchWithin = "(?:search|look)(?: only)?(?: (?:within|in|through|across|i
 const privateLookup = new RegExp(String.raw`\b(?:${lookupVerb}answers? from|${searchWithin}) (?:the |a )?${collection.source}`);
 const lookupJa = new RegExp(materials.source + "(?:だけ|のみ)?(?:を|も|から)?検索");
 const searchTarget = new RegExp(String.raw`\b${searchWithin} (?:our |the |this )?(?:own )?(?:web)?site\b`);
-const tableSubject = "(?:the |an? |our )?(?:existing )?(?:apache )?iceberg (?:tables?|datasets?|data|lake)";
+const tableSubject = storageQualifier + "(?:apache )?iceberg (?:tables?|datasets?|data|lake)";
 const tableQueries = "(?:run |execute )?(?:analytical |sql )?(?<!search )queries (?:on|against|over)";
 const tableVerb = "(?:query|read|analyze|" + tableQueries + ")";
 const readTable = new RegExp(String.raw`\b${tableVerb} ${tableSubject}\b`);
@@ -53,7 +53,7 @@ function queryTarget(operation: string) {
   return name === "postgresql" ? "postgres" : name;
 }
 const sqlOperation = "(?:(?:run|execute) )?sql (?:queries|analytics|analysis)";
-const namedStore = "(?:our |the |a )?(?:existing )?" + store;
+const namedStore = storageQualifier + store;
 const storeQuery = "(?:" + sqlOperation + "|" + namedRead + ") (?:on|in|from|against|using) " + namedStore + "|" + store + " " + sqlOperation +
   "|query " + namedStore + " (?:using|with) sql";
 const sqlOperationJa = "sql ?(?:での?)?(?:集計|分析|クエリ)";
@@ -396,12 +396,16 @@ function otherTransport(text: string) {
 
 const sourceOnly = new RegExp("^(?:please )?(?:use only |only use |only |use )?(?:(?:from|within|in|on) )?(?:the |a )?" +
   "(?:site|knowledge base|" + collection.source + ")(?: only)?$");
-const sourceOnlyJa = new RegExp("^(?:" + materials.source + "|(?:自社)?サイト内|ナレッジベース)" +
+const localSiteJa = /(?:自社|当社|社内|自分)の?(?:web|ウェブ)?サイト内?|サイト内/;
+const sourceOnlyJa = new RegExp("^(?:" + materials.source + "|" + localSiteJa.source + "|ナレッジベース)" +
   "(?:だけ|のみ)?(?:です|で|利用|に限定(?:する|します|したい|してください)?)?$");
 const restriction = /\b(?:restrict|limit)(?:ed)? (?:it )?to /;
+const permission = / (?:is|are|(?:may|can|must|should) be) (?:allowed|permitted|approved|authori[sz]ed|used|available)$/;
+const permissionJa = /[がを]?(?:許可(?:されている|されています|する|します)?|(?:利用|使用)可能(?:です)?)$/;
 
 function qualifiesLookup(site: string) {
-  if (sourceOnly.test(site) || sourceOnlyJa.test(site)) return true;
+  // Strip only a terminal permission. "Allowed for backups" belongs to a different operation.
+  if (sourceOnly.test(site.replace(permission, "")) || sourceOnlyJa.test(site.replace(permissionJa, ""))) return true;
   const verb = restriction.exec(site);
   if (!verb) return false;
   const subject = site.slice(0, verb.index).trim().replace(/ (?:(?:must|should|can|will|to) )?(?:be|is|are|remain|stay)$/, "");
@@ -412,7 +416,7 @@ function qualifiesLookup(site: string) {
 function lookupLimit(part: string) {
   if (!restriction.test(part) && !/\bonly\b|だけ|のみ|限定/.test(part)) return;
   const site = part.replace(/\b(?:our |this |the )(?:own )?(?:web)?site\b/g, "site");
-  if (!collection.test(site) && !materials.test(site) && !/\b(?:site|knowledge base)\b|サイト内|ナレッジベース/.test(site)) return;
+  if (!collection.test(site) && !materials.test(site) && !localSiteJa.test(site) && !/\b(?:site|knowledge base)\b|ナレッジベース/.test(site)) return;
   if (privateLookup.test(part) || lookupJa.test(part) || searchTarget.test(part) ||
     /\b(?:search|query|index) (?:our|the|a|this|private|internal)\b|[内を]検索/.test(part) ||
     /\b(?:site search|search endpoint|search for agents)\b|検索エンドポイント/.test(part)) return "job";

@@ -206,6 +206,8 @@ it.each([
   "Storage is limited to our internal manuals.", "Restrict backups to our own site only.",
   "Ensure that storage is limited to our internal manuals.", "Keep this backup limited to our internal manuals.",
   "Ensure that backups are limited to our own site.",
+  "Only our own site is allowed for backups.", "Only our internal manuals may be archived.",
+  "自社サイトだけが保存先として許可されています。",
   "自社の資料だけをR2に保存する。", "社内のマニュアルのみを翻訳する。",
   "保存対象は社内資料だけに限定してください。",
   "自社の資料だけに限定してR2に保存する。", "社内の文書だけに限定して翻訳する。",
@@ -229,6 +231,12 @@ it.each([
   "Search the web. Please keep this limited to our own site.",
   "Search the web. Please use only our own site.",
   "Search the web. Only use our documents.", "Search the web. Use only our documents.",
+  "Search the web, but only our own site is allowed.",
+  "Use the Web Search API. Only our documents are permitted.",
+  "Search the web. Only our own site may be used.",
+  "Search the web. Only our internal manuals are authorized.",
+  "Web検索が必要です。自社サイトだけが許可されています。",
+  "Web検索が必要です。社内の資料のみ利用可能です。",
   "Search the web. Please only use our internal manuals.", "Search the web. Only use our own website.",
   "Search the web. Limit it to our private manuals.",
   "Web検索が必要です。社内の文書だけに限定してください。",
@@ -477,6 +485,7 @@ it.each([
   "Do not read existing tables with SQL in SQLite.", "Do not read existing tables in SQLite using SQL.",
   "Do not analyze those tables using SQL on D1.",
   "Do not query D1 with SQL.", "Do not execute SQL queries on the existing SQLite database.",
+  "No SQL queries on my D1 database.", "Do not read these tables in our production SQLite database.",
   "D1でのSQL集計は不要。", "SQLiteでのSQLクエリは禁止。",
 ])("a refusal specific to another store does not discard the Iceberg reader in %s", async refusal => {
   for (const flags of [[], ["--roles", "query Iceberg tables"]]) {
@@ -514,6 +523,47 @@ it.each(["Read incoming events from Parquet files on R2.", "Analyze event record
   "keeps Parquet reads separate from event delivery in %s", async text => {
     const report = await recommend(text, []);
     expect(report.options.flatMap(o => o.products)).not.toContain("basin-pipelines");
+  });
+
+it.each([
+  ["stream events into our Iceberg tables", "managed-tables"],
+  ["stream checkout events into our Iceberg tables", "managed-tables"],
+  ["stream our application events to the team's existing Parquet files", "analytical-storage"],
+  ["send events to my existing Apache Iceberg table", "managed-tables"],
+  ["write events into their team's Iceberg tables", "managed-tables"],
+  ["stream events into an existing Iceberg table", "managed-tables"],
+  ["write incoming events to our own Parquet files on R2", "analytical-storage"],
+  ["send events to these shared Parquet files", "analytical-storage"],
+])("keeps the event destination through a determiner in %s", async (job, id) => {
+  const yes = await recommend(job, []);
+  expect(yes.options[0]?.id).toBe(id);
+  expect(yes.inferred_capabilities).toContain("streaming-ingestion");
+  const no = await recommend("Do not " + job + ".", ["--roles", job]);
+  expect(no.inferred_capabilities).not.toContain("streaming-ingestion");
+  expect(no.options.flatMap(o => o.products)).not.toContain("basin-pipelines");
+});
+
+it.each([
+  ["イベントを自社の既存のIcebergテーブルに送", "る", "らない", "managed-tables"],
+  ["イベントを社内のParquetファイルとしてR2に書き込", "む", "まない", "analytical-storage"],
+])("keeps a qualified Japanese event target for %s", async (job, positive, negative, id) => {
+  expect((await recommend(job + positive, [])).options[0]?.id).toBe(id);
+  expect((await recommend(job + negative, ["--roles", job + positive])).options.flatMap(o => o.products)).not.toContain("basin-pipelines");
+});
+
+it.each(["Send events to our queue and query our Iceberg tables.", "Write events to our log, then read Parquet files."])(
+  "does not join an unrelated file or table to a different event destination in %s", async query => {
+    expect((await recommend(query, [])).options.flatMap(o => o.products)).not.toContain("basin-pipelines");
+  });
+
+it.each(["my", "their existing", "the team's", "our production", "these shared"])(
+  "does not change an explicit read into a missing job for %s tables", async owner => {
+    const job = "query " + owner + " Apache Iceberg tables";
+    const yes = await recommend(job, []);
+    expect(yes.options.map(o => o.id)).toContain("query-tables");
+    expect(yes.options.flatMap(o => o.products)).not.toContain("basin-pipelines");
+    const no = await recommend("Do not " + job + ".", ["--roles", "query Iceberg tables"]);
+    expect(no.options.flatMap(o => o.products)).not.toContain("basin-sql");
   });
 
 it.each([
