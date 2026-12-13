@@ -38,14 +38,20 @@ const lookupJa = new RegExp(materials.source + "(?:だけ|のみ)?(?:を|も|か
 const searchTarget = new RegExp(String.raw`\b${searchWithin} (?:our |the |this )?(?:own )?(?:web)?site\b`);
 const tableSubject = "(?:the |an? |our )?(?:existing )?(?:apache )?iceberg (?:tables?|datasets?|data|lake)";
 const tableQueries = "(?:run |execute )?(?:analytical |sql )?(?<!search )queries (?:on|against|over)";
-const readTable = new RegExp(String.raw`\b(?:query|analyze|${tableQueries}) ${tableSubject}\b`);
+const tableVerb = "(?:query|read|analyze|" + tableQueries + ")";
+const readTable = new RegExp(String.raw`\b${tableVerb} ${tableSubject}\b`);
+const tableReference = "(?:the |our )?(?:existing |those |these )?tables?";
+const indirectRead = new RegExp(String.raw`\b${tableVerb} ${tableReference}\b`);
+const usingSql = " (?:with|using|in) sql";
+const sqlModifier = "(?:" + usingSql + ")?";
+const namedRead = indirectRead.source + sqlModifier + "|(?:query|read|analyze) (?:it|them)" + usingSql;
 const readTableJa = /iceberg ?(?:テーブル)?[をで](?:集計|分析|クエリ)/;
 const store = "(?:sqlite|d1|postgres(?:ql)?|mysql|sql (?:database|server))";
 const sqlOperation = "(?:(?:run|execute) )?sql (?:queries|analytics|analysis)";
 const namedStore = "(?:our |the |a )?(?:existing )?" + store;
-const storeQuery = sqlOperation + " (?:on|in|against|using) " + namedStore + "|" + store + " " + sqlOperation +
+const storeQuery = "(?:" + sqlOperation + "|" + namedRead + ") (?:on|in|from|against|using) " + namedStore + "|" + store + " " + sqlOperation +
   "|query " + namedStore + " (?:using|with) sql";
-const sqlOperationJa = "sql ?(?:での)?(?:集計|分析|クエリ)";
+const sqlOperationJa = "sql ?(?:での?)?(?:集計|分析|クエリ)";
 const signals = [
   ["web-search-routing", "web search gateway|route web search requests", "ウェブ検索用のゲートウェイ|web ?検索のリクエストを中継"],
   ["public-web-search", webResults.source + "|(?:(?:public|live|open) )?web search(?:es| api)?|search (?:the )?(?:(?:open|public) web|internet|web)|external search providers?", "(?:公開)?(?:web|ウェブ) ?(?:検索|を検索)|インターネット(?:全体)?(?:を|の)検索|外部検索(?:プロバイダ[ー]?)?"],
@@ -54,7 +60,7 @@ const signals = [
   ["streaming-ingestion", "event ingestion", "イベントの取り込み"],
   // Consume the named database with its own operation before matching an unqualified SQL refusal.
   ["sql-relational", storeQuery, store + " ?(?:での|の|で) ?" + sqlOperationJa],
-  ["iceberg-analytics", readTable.source + "|" + sqlOperation, readTableJa.source + "|" + sqlOperationJa],
+  ["iceberg-analytics", [readTable.source, namedRead, sqlOperation].join("|"), readTableJa.source + "|" + sqlOperationJa],
   ["model-gateway", "(?:cloudflare )?ai gateway", "ai *(?:gateway|ゲートウェイ) *(?:[はを]?(?:使用|利用))?"],
   ["identity-aware-access", "sign[ -]?in|log[ -]?in|identity[- ]aware (?:access|proxy)|identity provider|sso", "認証(?:プロキシ|プロバイダー?)?|サインイン|ログイン|sso"],
   ["search-for-agents", "(?:web)?site search|search for agents|agent-discoverable search", "サイト内検索|エージェント向けの検索"],
@@ -86,7 +92,10 @@ function signalGroup(id: string, language: "en" | "ja", pattern: string) {
   const terms = scoped.has(id) ? loadLexicon()[id]?.[language] ?? [] : [];
   const aliases = terms.map(s => s.normalize("NFKC").toLowerCase()).sort((a, b) => b.length - a.length)
     .map(s => language === "en" ? englishKeyword(s).source : [...s.replaceAll(" ", "")].map(escapeRe).join(" ?"));
-  return "(" + [...aliases, pattern].join("|") + ")";
+  const group = "(" + [...aliases, pattern].join("|") + ")";
+  // A trailing "with SQL" belongs to the same read, so it cannot independently suggest a database.
+  if (language === "en" && (id === "sql-relational" || id === "iceberg-analytics")) return group + sqlModifier;
+  return group;
 }
 const groups = signals.map(([id, e, j]) => ({ id, en: signalGroup(id, "en", e), ja: signalGroup(id, "ja", j) }));
 const en = new RegExp(String.raw`\b(?:${groups.map(g => g.en).join("|")})\b`, "g");
@@ -325,7 +334,7 @@ function readsIceberg(text: string, namedBeforeExclusion: boolean) {
     const referencesTable = /\btables?\b|\b(?:their|that|this|the) data\b|テーブル|そのデータ/.test(part) ||
       /\bsql quer(?:y|ies)\b|sql ?(?:クエリ|で(?:集計|分析|照会))/.test(part);
     if (namesTable || (known && referencesTable)) {
-      if (/\bsql\b|\btable queries\b|\b(?:query|read|analyze) (?:the |our )?(?:existing |those |these )?tables?\b/.test(part)) return true;
+      if (/\bsql\b|\btable queries\b/.test(part) || indirectRead.test(part)) return true;
     }
     if (namesTable) known = true;
   }
@@ -375,23 +384,40 @@ function otherTransport(text: string) {
   return worker || /\b(?:ssh|rdp|minecraft|outbound tcp)\b/.test(text);
 }
 
-function collectionOnly(text: string) {
-  const site = text.replace(/\b(?:our |this |the )(?:own )?(?:web)?site\b/g, "site");
-  const limited = /\bonly\b|(?:restricted|limited) to|だけ|のみ|限定/.test(text);
-  return limited && (collection.test(site) || materials.test(site) || /\b(?:site|knowledge base)\b|サイト内|ナレッジベース/.test(site));
+const sourceOnly = new RegExp("^(?:please )?(?:use )?(?:only )?(?:(?:from|within|in|on) )?(?:the |a )?" +
+  "(?:site|knowledge base|" + collection.source + ")(?: only)?$");
+const sourceOnlyJa = new RegExp("^(?:" + materials.source + "|(?:自社)?サイト内|ナレッジベース)" +
+  "(?:だけ|のみ)?(?:です|で|利用|に限定(?:する|します|したい|してください)?)?$");
+const restriction = /\b(?:restrict|limit)(?:ed)? (?:it )?to /;
+
+function qualifiesLookup(site: string) {
+  if (sourceOnly.test(site) || sourceOnlyJa.test(site)) return true;
+  const verb = restriction.exec(site);
+  if (!verb) return false;
+  const subject = site.slice(0, verb.index).trim().replace(/ (?:(?:must|should|can|will|to) )?(?:be|is|are|remain|stay)$/, "");
+  if (subject && subject !== "please" && !/\b(?:it|this|that|them)$/.test(subject)) return false;
+  return sourceOnly.test(site.slice(verb.index + verb[0].length));
+}
+
+function lookupLimit(part: string) {
+  if (!restriction.test(part) && !/\bonly\b|だけ|のみ|限定/.test(part)) return;
+  const site = part.replace(/\b(?:our |this |the )(?:own )?(?:web)?site\b/g, "site");
+  if (!collection.test(site) && !materials.test(site) && !/\b(?:site|knowledge base)\b|サイト内|ナレッジベース/.test(site)) return;
+  if (privateLookup.test(part) || lookupJa.test(part) || searchTarget.test(part) ||
+    /\b(?:search|query|index) (?:our|the|a|this|private|internal)\b|[内を]検索/.test(part) ||
+    /\b(?:site search|search endpoint|search for agents)\b|検索エンドポイント/.test(part)) return "job";
+  // A fragment can restrict the preceding search. A separate storage or translation job cannot.
+  if (qualifiesLookup(site) ||
+    /\b(?:search|lookup|retrieve|retrieval|results?|sources?|answers?)\b/.test(part) ||
+    /検索|回答|情報源|^対象は/.test(part)) return "qualifier";
 }
 
 function restrictsWeb(text: string) {
-  const lookups = operationClauses(text);
-  const limited = lookups.filter(collectionOnly);
-  if (!limited.length) return false;
-  // A clause like "only within our site" qualifies the preceding lookup.
-  const ownLookup = (part: string) => privateLookup.test(part) || lookupJa.test(part) || searchTarget.test(part) ||
-    /\b(?:search|query|index) (?:our|the|a|this|private|internal)\b|[内を]検索/.test(part) ||
-    /\b(?:site search|search endpoint|search for agents)\b|検索エンドポイント/.test(part);
-  if (!limited.every(ownLookup)) return true;
-  const publicLookup = (part: string) => wantsWeb(part) || /\b(?:web search|public web|the internet)\b|公開(?:ウェブ|web)|インターネット全体/.test(part);
-  return !lookups.some(part => !collectionOnly(part) && publicLookup(part));
+  const clauses = operationClauses(text).map(part => ({ part, limit: lookupLimit(part) }));
+  if (clauses.some(c => c.limit === "qualifier")) return true;
+  if (!clauses.some(c => c.limit === "job")) return false;
+  return !clauses.some(({ part, limit }) => !limit &&
+    (wantsWeb(part) || /\b(?:web search|public web|the internet)\b|公開(?:ウェブ|web)|インターネット全体/.test(part)));
 }
 
 function outsideScope(text: string) {
@@ -414,8 +440,7 @@ function blockedFeatures(terms: string[]) {
 function requestPart(text: string, declined: string[] = []) {
   const original = text.normalize("NFKC").toLowerCase().replace(/\s+/g, " ");
   const part = exclude(original);
-  const deniedOutputs = eventSignals.map(([id]) => id).filter(id => part.excluded.includes(id));
-  const goal = requestedOperations(withoutRepeated(part.goal, [...declined, ...deniedOutputs]), declined);
+  const goal = requestedOperations(withoutRepeated(part.goal, declined), declined);
   const restricted = goal !== part.goal || !!part.assigned.length || operations.some(([name]) => part.excluded.includes(name));
   const onlyDeclined = restricted && entirelyDeclined(original, [...declined, ...part.excluded, ...part.assigned.map(a => a.name)]);
   const blocked = blockedFeatures([...declined, ...part.excluded, ...outsideScope(goal)]);
@@ -426,11 +451,20 @@ function requestPart(text: string, declined: string[] = []) {
 }
 
 function restrictWriters(parts: ReturnType<typeof requestPart>[]) {
-  // A generic ingestion role cannot resolve a declined destination. A different named target can.
-  if (parts.some(part => part.writes.size && !part.blocked.has("streaming-ingestion"))) return;
+  // A refusal may come after the role it constrains. Remove that target before combining jobs.
+  const all = parts.some(part => part.blocked.has("streaming-ingestion"));
+  const denied = eventSignals.map(([id]) => id).filter(id => all || parts.some(part => part.blocked.has(id)));
+  if (!denied.length) return;
   for (const part of parts) {
-    if (eventSignals.some(([id]) => part.blocked.has(id))) part.blocked.add("streaming-ingestion");
+    part.goal = withoutRepeated(part.goal, denied);
+    for (const id of denied) {
+      part.blocked.add(id);
+      part.writes.delete(id);
+    }
   }
+  // A generic ingestion role cannot resolve a declined destination. A different named target can.
+  if (!all && parts.some(part => part.writes.size)) return;
+  for (const part of parts) part.blocked.add("streaming-ingestion");
 }
 
 function parsePart(part: ReturnType<typeof requestPart>, context: Context) {
@@ -521,16 +555,16 @@ export function splitGoal(query: string, phrases: string[], ga?: boolean, curren
   const images = imageLimits(parts);
   const shared = {
     ga: !!ga || parts.some(p => p.ga),
-    writes: new Set(parts.flatMap(p => [...p.writes])),
     excluded: [...new Set(parts.flatMap(p => p.excluded))],
     external: parts.some(p => p.external),
     overlaps: parts.some(p => p.overlaps),
   };
   const capabilities = new Set(parts.flatMap(p => [...p.capabilities]));
+  const writes = new Set(parts.flatMap(p => [...p.writes]));
   const comparison = new Set(parts.flatMap(p => [...p.comparison]));
   const excludeImages = (omit: Set<string>) => new Set([...omit, "images", "product:images"]);
   return {
-    terms: { ...goal, ...shared, capabilities, comparison, omit: images.prohibited ? excludeImages(limits.combined) : limits.combined, imageFlow: images.combined },
+    terms: { ...goal, ...shared, capabilities, comparison, writes, omit: images.prohibited ? excludeImages(limits.combined) : limits.combined, imageFlow: images.combined },
     roles: roles.map(role => {
       const flow = images.role(role.imageFlow);
       const omit = limits.role(role.shell);

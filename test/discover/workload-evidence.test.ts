@@ -201,9 +201,36 @@ it.each(["web search", "Web検索", "ウェブ検索"])("understands a short rol
 });
 
 it.each([
+  "Store only our private manuals in R2.", "Archive our internal documents only in R2.",
+  "Only back up our internal documents.", "Translate only the private handbook.",
+  "Storage is limited to our internal manuals.", "Restrict backups to our own site only.",
+  "Ensure that storage is limited to our internal manuals.", "Keep this backup limited to our internal manuals.",
+  "Ensure that backups are limited to our own site.",
+  "自社の資料だけをR2に保存する。", "社内のマニュアルのみを翻訳する。",
+  "保存対象は社内資料だけに限定してください。",
+  "自社の資料だけに限定してR2に保存する。", "社内の文書だけに限定して翻訳する。",
+  "社内資料だけに限定して、R2に保存する。",
+])("does not apply an unrelated limit to the public lookup in %s", async other => {
+  for (const query of ["Search the public web. " + other, other + " Search the public web."]) {
+    const report = await recommend(query, []);
+    expect(report.inferred_capabilities).toContain("public-web-search");
+    expect(report.options.map(o => o.id)).toContain("public-web-results");
+  }
+});
+
+it.each([
   "Search the web, but only within our website.",
   "Use the Web Search API, but only on our own site.",
   "The results must be limited to our site. Search the web.",
+  "Search the web, but it must be restricted to our site.",
+  "Search the web, but keep it limited to our internal manuals.",
+  "Search the web. Ensure it is restricted to our own website.",
+  "Search the web, but we need it to be restricted to our own website.",
+  "Search the web. Please keep this limited to our own site.",
+  "Search the web. Please use only our own site.",
+  "Search the web. Limit it to our private manuals.",
+  "Web検索が必要です。社内の文書だけに限定してください。",
+  "ウェブ検索が必要です。自社サイト内に限定します。",
   "Web検索が必要です、検索対象は自社サイト内のみ。",
   "Web検索が必要です。対象は社内の資料だけです。",
 ])("applies a source-only qualifier to the lookup it restricts in %s", async query => {
@@ -359,6 +386,13 @@ it.each([
 
 it.each([
   "Stream event records into Iceberg. No SQL queries.",
+  "Stream events into Iceberg. Do not read those tables.",
+  "Stream events into Iceberg. Do not read those tables with SQL.",
+  "Do not query Iceberg tables using SQL. Stream events into Iceberg.",
+  "Stream event records into Iceberg. Do not analyze the existing tables.",
+  "Stream event records into Iceberg. Do not run queries on these tables.",
+  "Stream events into Iceberg. Do not query them with SQL.",
+  "イベントをIcebergに送る。そのテーブルをSQLで集計しない。",
   "Stream event records into Iceberg. Do not query the Iceberg tables.",
   "Stream event records into Iceberg. Do not run queries against an Iceberg table.",
   "イベントを継続的にIcebergに取り込む。既存のIcebergテーブルを集計しない。",
@@ -367,6 +401,7 @@ it.each([
   for (const flags of [[], ["--roles", "query Iceberg tables"]]) {
     const report = await recommend(query, flags);
     expect(report.inferred_capabilities).not.toContain("iceberg-analytics");
+    expect(report.inferred_capabilities).not.toContain("sql-relational");
     expect(report.options.flatMap(o => o.products)).not.toContain("basin-sql");
     expect(report.options[0]?.products).toContain("basin-pipelines");
   }
@@ -408,6 +443,9 @@ it("preserves an independent database when the table reader is also explicit", a
 
 it.each([
   "No SQL queries on D1.", "Do not run SQL queries against SQLite.", "No SQL queries in our PostgreSQL database.",
+  "Do not read the existing tables in SQLite.", "Do not query those tables on D1.",
+  "Do not read existing tables with SQL in SQLite.", "Do not read existing tables in SQLite using SQL.",
+  "Do not analyze those tables using SQL on D1.",
   "Do not query D1 with SQL.", "Do not execute SQL queries on the existing SQLite database.",
   "D1でのSQL集計は不要。", "SQLiteでのSQLクエリは禁止。",
 ])("a refusal specific to another store does not discard the Iceberg reader in %s", async refusal => {
@@ -478,6 +516,59 @@ it.each([
 it("keeps a global refusal of ingestion across all file formats", async () => {
   const report = await recommend("No streaming ingestion.", ["--roles", "stream events into Iceberg,write events as Parquet"]);
   expect(report.options.flatMap(o => o.products)).not.toContain("basin-pipelines");
+});
+
+it.each([
+  ["Do not stream events into Iceberg. Write events as Parquet.", "streaming ingestion and query Iceberg tables", "analytical-storage", "managed-tables"],
+  ["Do not write events as Parquet. Stream events into Iceberg.", "streaming ingestion", "managed-tables", "analytical-storage"],
+])("keeps a generic role from guessing a declined destination in %s", async (query, role, wanted, denied) => {
+  const report = await recommend(query, ["--roles", role]);
+  expect(report.options.map(o => o.id)).toContain(wanted);
+  expect(report.options.map(o => o.id)).not.toContain(denied);
+  if (denied === "managed-tables") {
+    expect(report.options.flatMap(o => o.example_fact_ids ?? [])).not.toContain("SF-basin-ingest-example");
+  }
+});
+
+it.each([
+  "Do not write events as Parquet,write events as Parquet",
+  "Write events as Parquet,do not write events as Parquet",
+  "Do not stream events into Iceberg,stream events into Iceberg",
+  "イベントをIcebergに送らない,イベントをIcebergに送る",
+  "Write events as Parquet,no streaming ingestion",
+  "No streaming ingestion,stream events into Iceberg",
+])("checks conflicting role labels in either order in %s", async roles => {
+  const report = await recommend("Two independent jobs", ["--roles", roles, "--current", "basin-pipelines,r2"]);
+  expect(report.inferred_capabilities).not.toContain("streaming-ingestion");
+  expect(report.options.flatMap(o => o.products)).not.toContain("basin-pipelines");
+  expect(report.baseline).toMatchObject({ unmapped_role_indexes: [0, 1] });
+});
+
+it.each([
+  ["Do not write events as Parquet,write events as Parquet,stream events into Iceberg", "managed-tables", "analytical-storage"],
+  ["Stream events into Iceberg,do not stream events into Iceberg,write events as Parquet", "analytical-storage", "managed-tables"],
+])("excludes only the declined destination across %s", async (roles, wanted, denied) => {
+  const report = await recommend("Two independent jobs", ["--roles", roles]);
+  expect(report.options.map(o => o.id)).toContain(wanted);
+  expect(report.options.map(o => o.id)).not.toContain(denied);
+  expect(report.options.find(o => o.id === wanted)).toMatchObject({ mapped_role_indexes: [2], unmapped_role_indexes: [0, 1] });
+});
+
+it.each([
+  "Ingest streaming data into Iceberg", "Ingest event streams into Iceberg", "Streaming ingestion into an Iceberg table",
+  "Ingest events into Iceberg", "イベントストリームをIcebergに取り込む",
+])("keeps a second explicit table destination in %s", async writer => {
+  for (const [query, flags] of [
+    ["Write events as Parquet. " + writer + ".", []],
+    ["Two independent jobs", ["--roles", "write events as Parquet," + writer]],
+  ] as const) {
+    const report = await recommend(query, [...flags]);
+    expect(report.options.map(o => o.id)).toEqual(expect.arrayContaining(["managed-tables", "analytical-storage"]));
+    if (flags.length) {
+      expect(report.options.find(o => o.id === "analytical-storage")).toMatchObject({ mapped_role_indexes: [0], unmapped_role_indexes: [1] });
+      expect(report.options.find(o => o.id === "managed-tables")).toMatchObject({ mapped_role_indexes: [1], unmapped_role_indexes: [0] });
+    }
+  }
 });
 
 it.each(["送る", "送りたい", "送ります", "送信したい", "送って集計する", "送らないといけない", "送信しないといけない"])(

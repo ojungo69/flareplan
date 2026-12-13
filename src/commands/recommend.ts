@@ -98,7 +98,8 @@ function selectCandidates(request: Request, index: ProductIndex, health: ReturnT
   const context = registered && { ...registered, capabilities: [] };
   for (const duty of duties) {
     // A self-contained implementation cue need not appear in the background request.
-    const extra = designs(duty, current, context).find(o => o.id !== "single-service" && !options.some(c => c.id === o.id));
+    const job = duty.writes.size || !terms.writes.size ? duty : { ...duty, writes: terms.writes };
+    const extra = designs(job, current, context).find(o => o.id !== "single-service" && !options.some(c => c.id === o.id));
     if (extra) options.push(extra);
   }
   const roles = new Map(options.flatMap(o => o.products.map(slug => [slug, o.id] as const)));

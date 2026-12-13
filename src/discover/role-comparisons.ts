@@ -41,8 +41,11 @@ interface Context {
 }
 
 function appliesToJob(option: string | undefined, role: Roles[number], searches: Context["searches"]) {
+  const { writes, imageFlow } = searches[role.index]!.terms;
+  if (writes.size && option === "managed-tables") return writes.size === 1 && writes.has("iceberg-write");
+  if (writes.size && option === "analytical-storage") return writes.size === 1 && writes.has("parquet-write");
   if (!role.inferred_capabilities.includes("image-transformation")) return true;
-  const { directions, undecided } = searches[role.index]!.terms.imageFlow;
+  const { directions, undecided } = imageFlow;
   if (!directions.length && !undecided) return true;
   const step = !undecided && directions.length === 1 ? directions[0] : undefined;
   if (option === "image-ingest") return step === "upload";

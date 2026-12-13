@@ -2,11 +2,13 @@
 const rows = "(?:(?:these|the|our) )?(?:structured |raw |incoming |streaming )?events?(?: rows?| records?)?";
 const transfer = [
   "(?:stream|write|send|append|deliver|export|ingest) " + rows,
+  "(?:ingest|write|send|feed|deliver) (?:streaming data|event streams?)",
+  "(?:stream(?:ing)? (?:data )?ingestion|streaming etl|event ingestion)",
   "(?:feed|ingest) " + rows + " continuously",
   rows + " (?:should|must) be (?:written|sent|streamed|delivered)",
 ].join("|");
 const target = "(?:" + transfer + ") (?:to|into|as) (?:an? |the )?(?:apache )?";
-const eventsJa = "イベント(?:データ|行)?を ?";
+const eventsJa = "(?:イベント(?:データ|行|ストリーム)?|ストリーミングデータ)を ?";
 // Leave the stem available to the refusal matcher for 送らない and 送りません.
 const sendJa = "送(?:信|る|り|って|(?=ら|り|って))";
 export const eventRefusal = "(?<=送)(?:らない(?!といけ|となら)|りません|らず|らなくて(?:いい|よい)|ってはいけない)|" +
