@@ -47,6 +47,11 @@ const sqlModifier = "(?:" + usingSql + ")?";
 const namedRead = indirectRead.source + sqlModifier + "|(?:query|read|analyze) (?:it|them)" + usingSql;
 const readTableJa = /iceberg ?(?:テーブル)?[をで](?:集計|分析|クエリ)/;
 const store = "(?:sqlite|d1|postgres(?:ql)?|mysql|sql (?:database|server))";
+const storeName = new RegExp(String.raw`\b${store}\b`);
+function queryTarget(operation: string) {
+  const name = storeName.exec(operation)?.[0];
+  return name === "postgresql" ? "postgres" : name;
+}
 const sqlOperation = "(?:(?:run|execute) )?sql (?:queries|analytics|analysis)";
 const namedStore = "(?:our |the |a )?(?:existing )?" + store;
 const storeQuery = "(?:" + sqlOperation + "|" + namedRead + ") (?:on|in|from|against|using) " + namedStore + "|" + store + " " + sqlOperation +
@@ -108,6 +113,7 @@ const repeated = new Map<string, RegExp>(groups.filter(g => scoped.has(g.id) || 
   .map(g => [g.id, new RegExp(String.raw`\b${g.en}\b|${g.ja}`, "g")]));
 function withoutRepeated(text: string, declined: string[]) {
   for (const id of declined) {
+    if (id === "sql-relational") continue; // Match the actual database across all roles in restrictStores.
     const pattern = repeated.get(id);
     if (pattern) text = text.replace(pattern, " ");
   }
@@ -122,6 +128,13 @@ function negated(before: string) {
 
 function exclude(text: string) {
   const excluded = new Set<string>();
+  const excludedStores = new Set<string>();
+  function refuse(id: string, word: string) {
+    excluded.add(id);
+    const target = id === "sql-relational" && queryTarget(word);
+    if (target) excludedStores.add(target);
+    return " ";
+  }
   const assigned: Assignments = new Map();
   text = maskExistingOperations(text, assigned);
   text = maskImageExclusions(text, excluded).replace(declinedRuntime, () => {
@@ -137,14 +150,11 @@ function exclude(text: string) {
     const trailing = /^ (?:is|are) (?:not (?:needed|required|allowed)|unnecessary|prohibited|forbidden)\b/.test(after);
     if (!trailing && !joined && !negated(before)) return word;
     end = offset + word.length;
-    excluded.add(signals[args.findIndex(arg => typeof arg === "string")]![0]);
-    return " ";
+    return refuse(signals[args.findIndex(arg => typeof arg === "string")]![0], word);
   });
-  const goal = english.replace(ja, (_word: string, ...groups: (string | undefined)[]) => {
-    excluded.add(signals[groups.findIndex(Boolean)]![0]);
-    return " ";
-  });
-  return { goal, excluded: [...excluded], assigned: assignedOnly(goal, assigned) };
+  const goal = english.replace(ja, (word: string, ...groups: (string | undefined)[]) =>
+    refuse(signals[groups.findIndex(Boolean)]![0], word));
+  return { goal, excluded: [...excluded], excludedStores, assigned: assignedOnly(goal, assigned) };
 }
 
 function storesInR2(text: string) {
@@ -384,7 +394,7 @@ function otherTransport(text: string) {
   return worker || /\b(?:ssh|rdp|minecraft|outbound tcp)\b/.test(text);
 }
 
-const sourceOnly = new RegExp("^(?:please )?(?:use )?(?:only )?(?:(?:from|within|in|on) )?(?:the |a )?" +
+const sourceOnly = new RegExp("^(?:please )?(?:use only |only use |only |use )?(?:(?:from|within|in|on) )?(?:the |a )?" +
   "(?:site|knowledge base|" + collection.source + ")(?: only)?$");
 const sourceOnlyJa = new RegExp("^(?:" + materials.source + "|(?:自社)?サイト内|ナレッジベース)" +
   "(?:だけ|のみ)?(?:です|で|利用|に限定(?:する|します|したい|してください)?)?$");
@@ -450,6 +460,19 @@ function requestPart(text: string, declined: string[] = []) {
   return { original, ...part, goal, restricted, onlyDeclined, blocked, writes };
 }
 
+function restrictStores(parts: ReturnType<typeof requestPart>[]) {
+  const denied = new Set(parts.flatMap(part => [...part.excludedStores]));
+  if (!denied.size) return;
+  const reads = repeated.get("sql-relational")!;
+  for (const part of parts) {
+    part.excludedStores = denied;
+    part.goal = part.goal.replace(reads, word => {
+      const target = queryTarget(word);
+      return target && denied.has(target) ? " " : word;
+    });
+  }
+}
+
 function restrictWriters(parts: ReturnType<typeof requestPart>[]) {
   // A refusal may come after the role it constrains. Remove that target before combining jobs.
   const all = parts.some(part => part.blocked.has("streaming-ingestion"));
@@ -504,7 +527,9 @@ function parsePart(part: ReturnType<typeof requestPart>, context: Context) {
   const database = /\b(postgres(?:ql)?|mysql)\b/.test(goal) || terms.capabilities.has("external-db-acceleration");
   const external = database && /existing|keep|authorit|no migration|移行せず|移行しない|既存|正本/.test(goal);
   const overlaps = /overlapping intervals|任意の時間|時間帯の重複/.test(goal);
-  return { ...terms, excluded, blocked: part.blocked, writes: part.writes, ga, omit, external, overlaps, shell, comparison, declinedFeature, imageFlow: imageFlow(goal),
+  // Keep the independent SQL requirement visible but never use D1 to cover it if that target was declined.
+  const blocked = part.excludedStores.has("d1") ? new Set([...part.blocked, "sql-relational"]) : part.blocked;
+  return { ...terms, excluded, blocked, writes: part.writes, ga, omit, external, overlaps, shell, comparison, declinedFeature, imageFlow: imageFlow(goal),
     suppliedVectors: embeddings.suppliedVectors, declinedEmbedding: embeddings.declined(goal),
     declinedModel: !terms.capabilities.size && (part.onlyDeclined || embeddings.onlyDeclined(goal)),
     formConflict: !!context.formConflict, externalHandler };
@@ -512,6 +537,7 @@ function parsePart(part: ReturnType<typeof requestPart>, context: Context) {
 
 export function goalQuery(text: string) {
   const part = requestPart(text);
+  restrictStores([part]);
   restrictWriters([part]);
   return parsePart(part, {});
 }
@@ -539,6 +565,7 @@ export function splitGoal(query: string, phrases: string[], ga?: boolean, curren
   const original = requestPart(query);
   const inherited = [...original.excluded.filter(id => !scoped.has(id)), ...original.blocked];
   const duties = phrases.map(text => requestPart(text, [...inherited, ...assignedRoles(text, original.assigned)]));
+  restrictStores([original, ...duties]);
   restrictWriters([original, ...duties]);
   const [originalForms, ...roleForms] = formPolicy([original, ...duties].map(part => part.original));
   const embeddings = embeddingPolicy([original, ...duties]);

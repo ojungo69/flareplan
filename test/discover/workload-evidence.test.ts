@@ -228,6 +228,8 @@ it.each([
   "Search the web, but we need it to be restricted to our own website.",
   "Search the web. Please keep this limited to our own site.",
   "Search the web. Please use only our own site.",
+  "Search the web. Only use our documents.", "Search the web. Use only our documents.",
+  "Search the web. Please only use our internal manuals.", "Search the web. Only use our own website.",
   "Search the web. Limit it to our private manuals.",
   "Web検索が必要です。社内の文書だけに限定してください。",
   "ウェブ検索が必要です。自社サイト内に限定します。",
@@ -439,6 +441,34 @@ it.each([
 it("preserves an independent database when the table reader is also explicit", async () => {
   const report = await recommend("Query the Iceberg tables. Read the existing tables in SQLite.", []);
   expect(report.inferred_capabilities).toEqual(expect.arrayContaining(["sql-relational", "iceberg-analytics"]));
+});
+
+it.each(["D1", "PostgreSQL", "MySQL", "SQL Server"])(
+  "retains an independent SQLite lookup after declining a query on %s", async store => {
+    const no = "No SQL queries on " + store + ".";
+    const yes = "Read existing tables in SQLite.";
+    for (const [query, flags] of [
+      [no + " " + yes, []],
+      [no, ["--roles", yes]],
+      ["Two jobs", ["--roles", yes + "," + no]],
+    ] as const) {
+      const report = await recommend(query, [...flags, "--current", "d1"]);
+      expect(report.inferred_capabilities).toContain("sql-relational");
+      if (store === "D1") {
+        expect(report.baseline.unmapped).toContain("sql-relational");
+        expect(report.options.flatMap(o => o.products)).not.toContain("d1");
+      }
+    }
+  });
+
+it.each([
+  ["No SQL queries on SQLite.", "read existing tables in SQLite"],
+  ["No SQL queries on PostgreSQL.", "SQL queries on Postgres"],
+  ["D1でのSQLクエリは禁止。", "SQL queries on D1"],
+])("keeps a denied SQL target out when repeated after %s", async (no, repeated) => {
+  const result = await recommend(no, ["--roles", repeated]);
+  expect(result.inferred_capabilities).not.toContain("sql-relational");
+  expect(result.options.flatMap(o => o.products)).not.toContain("d1");
 });
 
 it.each([
