@@ -37,9 +37,8 @@ const knownStage = (product: Product) => !!product.stage && product.stage.basis 
   !product.claims.some(c => c.preview_stage !== undefined && c.basis === "unverified");
 
 // A pair is useful only if each side contributes a distinct required capability and the union names every role.
-function complementary(products: Products, required: Set<string>, current: string[]): string[] | undefined {
+function pairFor(products: Products, required: Set<string>, current: string[]): string[] | undefined {
   if (required.size < 2) return;
-  if (required.has("managed-retrieval") && required.has("vector-similarity-search")) return;
   const ordered = [...products.filter(p => current.includes(p.slug)), ...products.filter(p => !current.includes(p.slug))];
   const individual = ordered.map(p => coverage([p.slug], products, required, true));
   if (individual.some(c => !c.unmapped.length)) return;
@@ -54,6 +53,17 @@ const sharedGuarantees = new Set([
   "strong-consistency", "atomic-conditional-write", "single-winner", "multi-statement-transaction",
   "per-entity-serialization", "at-least-once-delivery", "dead-letter",
 ]);
+
+function complementary(products: Products, required: Set<string>, current: string[]) {
+  if (required.has("managed-retrieval") && required.has("vector-similarity-search")) return;
+  const pair = pairFor(products, required, current);
+  if (pair || required.size < 3 || [...required].some(cap => sharedGuarantees.has(cap))) return pair;
+  // A required intermediary can have its own job. The caller verifies it and the full union again.
+  const support = dependencies(required).map(d => d.product);
+  if (!support.length) return;
+  const { unmapped } = coverage(support, products, required);
+  if (unmapped.length < required.size) return pairFor(products, new Set(unmapped), current);
+}
 
 // An explicit role list can omit a job present in the original or recorded requirement.
 // Add at most one evidenced option. Never use this to borrow a guarantee across components.

@@ -2,7 +2,7 @@ import type { RequirementInput } from "../core/schema/inputs.ts";
 import { loadCatalog } from "./catalog.ts";
 import { dependencies } from "./dependencies.ts";
 import { requestedText } from "./lexicon.ts";
-import { executionSignals, type goalQuery } from "./goal.ts";
+import { executionSignals, type goalQuery, withoutOptionalReader } from "./goal.ts";
 import type { Direction } from "./image-flow.ts";
 
 interface Design {
@@ -19,6 +19,8 @@ interface Need {
   imageFlow: ReturnType<typeof goalQuery>["imageFlow"];
   suppliedVectors: boolean;
   omit: Set<string>;
+  blocked: ReadonlySet<string>;
+  writes: ReturnType<typeof goalQuery>["writes"];
   external: boolean;
   overlaps: boolean;
   has: (id: string) => boolean;
@@ -31,7 +33,7 @@ export const designExamples = [
   { products: ["sandbox", "artifacts"], id: "SF-sandbox-artifacts-example" },
   { products: ["dynamic-workers", "workflows"], id: "SF-dynamic-workflows-example" },
   { products: ["queues", "browser-run"], id: "SF-queues-browser-run-example" },
-  { products: ["basin-pipelines", "basin-catalog", "r2"], id: "SF-basin-ingest-example" },
+  { products: ["basin-pipelines", "basin-catalog", "r2"], id: "SF-basin-ingest-example", design: "managed-tables" },
   { products: ["basin-catalog", "basin-sql", "r2"], id: "SF-basin-query-example" },
   { products: ["vectorize", "workers-ai"], id: "SF-vectorize-workers-ai-example", generatesEmbeddings: true },
   { products: ["ai-gateway", "workers-ai"], id: "SF-gateway-workers-ai-example" },
@@ -151,26 +153,26 @@ function storage({ has, current, text }: Need): Design[] {
   return out;
 }
 
-function analytics(text: string, has: Need["has"]): Design[] {
+function analytics(text: string, has: Need["has"], writes: Need["writes"]): Design[] {
   if (!(has("streaming-ingestion") || has("iceberg-analytics") || /iceberg|parquet|data lake|データレイク/.test(text))) return [];
   const out = [];
-  const ingest = has("streaming-ingestion") || /ingest|events?|streaming|ストリーム|イベント|取り込み/.test(text);
-  const catalog = has("iceberg-catalog") || /iceberg/.test(text);
-  if (ingest && catalog) out.push(design("managed-tables", ["basin-pipelines", "r2", "basin-catalog"],
+  const ingest = has("streaming-ingestion") || /\bingest(?:ing)?\b|streaming (?:data|events?|records?) (?:in)?to\b|取り込(?:みたい|む|んで)/.test(text);
+  const catalog = has("iceberg-catalog") || has("iceberg-analytics") || /iceberg/.test(text);
+  if (ingest && (writes.size ? writes.has("iceberg-write") : catalog)) out.push(design("managed-tables", ["basin-pipelines", "r2", "basin-catalog"],
     "Streaming events should become open tables readable by an external engine.",
     "Use Basin Pipelines to transform records and write Iceberg tables in R2 through Basin Catalog.",
     "Check the writer, delivery lag, schema evolution, storage and catalog access from the intended reader.",
     "Plain files without table metadata are enough, or the existing ingestion path already manages these tables."));
-  if (ingest && !catalog) out.push(design("analytical-storage", ["basin-pipelines", "r2"],
+  if (ingest && (writes.size ? writes.has("parquet-write") : !catalog)) out.push(design("analytical-storage", ["basin-pipelines", "r2"],
     "Events should land in open analytical files.", "Transform and batch events into R2 with Basin Pipelines.",
     "Model delivery latency, file sizes, schema changes and storage charges.", "Interactive per-event processing is the only goal."));
-  if (catalog && (has("iceberg-analytics") || /\bsql\b|quer(y|ies)|クエリ|集計/.test(text))) out.push(design("query-tables", ["basin-catalog", "basin-sql", "r2"],
+  if (catalog && (has("iceberg-analytics") || withoutOptionalReader(text) !== text)) out.push(design("query-tables", ["basin-catalog", "basin-sql", "r2"],
     "The data is or will be in compatible Iceberg tables on R2.", "Manage table metadata in Basin Catalog and query it with Basin SQL.",
     "Validate the writer, schema, query cost and freshness.", "An existing reader handles every query or the workload needs transactional writes."));
   return out;
 }
 
-function processing({ text, has, semantics }: Need): Design[] {
+function processing({ text, has, semantics, writes }: Need): Design[] {
   const steps = has("durable-multistep-execution") || /multi[- ]step|wait for approval|複数ステップ|承認待ち|承認を待/.test(text);
   const buffer = has("async-messaging") || (/webhooks?|ウェブフック/.test(text) && /retr(?:y|ies)|idempoten|再試行|リトライ/.test(text)) || has("dead-letter") || /backpressure|burst|backlog|バースト|バックログ|流量制御/.test(text);
   const replay = has("durable-event-replay") || /replay|re-read|再生可能|再読|再処理|リプレイ/.test(text) && /events?|log|stream|consumers?|イベント|ログ|ストリーム|消費者/.test(text);
@@ -178,7 +180,7 @@ function processing({ text, has, semantics }: Need): Design[] {
   if (replay) out.push(design("event-history", ["k2"],
     "Independent readers need retained events and replay.", "Test a durable log with separate consumer positions.",
     "Check beta access, subscription offsets and retention. Handle duplicates and leave time to catch up before records expire.", "Only one successful delivery per job is needed or previews are forbidden."));
-  out.push(...analytics(text, has));
+  out.push(...analytics(text, has, writes));
   if (steps && buffer) out.push(design("admit-and-resume", ["queues", "workflows"],
     "Bursty arrivals start independent, long-running processes.", "Buffer ingress with Queues and resume each process in Workflows.",
     "Deduplicate workflow starts and handle poison messages and replayed steps.", "The producer can start each workflow directly at the expected peak."));
@@ -192,8 +194,9 @@ function processing({ text, has, semantics }: Need): Design[] {
   return out;
 }
 
-function retrieval({ has, text, suppliedVectors }: Need): Design[] {
-  const managed = has("managed-retrieval") || /\brag\b|semantic search|意味検索|セマンティック検索|社内文書/.test(text);
+function retrieval({ has, text, suppliedVectors, blocked }: Need): Design[] {
+  const managed = !blocked.has("managed-retrieval") &&
+    (has("managed-retrieval") || /\brag\b|semantic search|意味検索|セマンティック検索|社内文書/.test(text));
   const custom = has("vector-similarity-search") || (!has("ai-inference") && /custom embedding|own embedding|独自の埋め込み|ベクトル/.test(text));
   const out = [];
   if (has("public-web-search") || has("web-search-routing")) out.push(design("public-web-results", ["web-search", "ai-gateway"],
@@ -336,7 +339,8 @@ export function designs(terms: ReturnType<typeof goalQuery>, current: string[], 
   const capabilities = new Set([...terms.capabilities, ...req?.capabilities ?? []]).difference(terms.blocked);
   const text = requestedText(terms.phrase).t;
   const need = {
-    text, current, imageFlow: terms.imageFlow, suppliedVectors: terms.suppliedVectors, shell: terms.shell, omit: terms.omit, semantics: req?.semantics,
+    text, current, imageFlow: terms.imageFlow, suppliedVectors: terms.suppliedVectors, shell: terms.shell,
+    omit: terms.omit, blocked: terms.blocked, writes: terms.writes, semantics: req?.semantics,
     external: terms.external, overlaps: terms.overlaps, has: (cap: string) => capabilities.has(cap),
   };
   const candidates = [coordination, execution, storage, processing, retrieval, delivery, visitors, connectivity, edge].flatMap(select => select(need))

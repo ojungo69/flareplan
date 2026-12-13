@@ -69,13 +69,13 @@ export async function adviceReferences(ids: Set<string>, options: Reading, untru
 /** Fetch each cited page once. A failed online read cannot inherit a packaged plan or maturity judgment. */
 export async function adviceEvidence(
   selected: Selection[], capabilities: Set<string>, plans: PlanInput,
-  options: Reading, untrusted: Untrusted[],
+  options: Reading & { blocked: ReadonlySet<string> }, untrusted: Untrusted[],
 ) {
   const references = selected.map(({ slug, listing, role }) => {
     const ids = new Set(capabilities);
     const separateUse = role === "public-web-results" || role === "browser-control";
     if (role && !separateUse && role !== "single-service" && role !== "recover-database") {
-      for (const id of roleClaims[slug] ?? []) ids.add(id);
+      for (const id of roleClaims[slug] ?? []) if (!options.blocked.has(id)) ids.add(id);
     }
     return catalogReferences(listing ?? { url: productHomeUrl(slug) }, ids);
   });
