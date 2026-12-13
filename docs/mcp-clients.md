@@ -311,7 +311,9 @@ Each row in `emerging.investigations` connects a job to a lead. The zero-based `
 for a search with just the original request. Check `keep_products` against the design and any jobs
 without documented coverage. `basis` distinguishes Changelog tags, Blog links in the cited text,
 name matches and new listings. Product links require an exact indexed documentation root and matching
-label. The reader never follows arbitrary links from an article. When attribution is unclear,
+label. The Blog reader considers up to 32 documentation anchors in the bounded input and traces
+them to visible text. A later mention of the same name cannot move an earlier link into an excerpt.
+The reader never follows arbitrary links from an article. When attribution is unclear,
 `article_only` leaves the provider open.
 
 Resolve `announcement_refs` in `emerging.leads` and the text references in `untrusted`. The advisor

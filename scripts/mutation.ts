@@ -262,7 +262,7 @@ export const MUTATIONS: Mutation[] = [
   {
     id: "incidental-product-attributed",
     what: "an unrelated documentation link in a Blog post identifies the product for a different job",
-    file: "src/discover/investigations.ts",
+    file: "src/discover/role-comparisons.ts",
     find: "lead.product_links.filter(l => l.in_passage).map",
     replace: "lead.product_links.map",
     killers: ["test/commands/recommend.test.ts"],

@@ -201,12 +201,12 @@ export const recommend: Command = (argv, ctx) => runCommand(ctx, "recommend", ar
     .filter(id => !shortlist.includes(id) && !terms.omit.has(id)).slice(0, 2);
   const selected = [...shortlist, ...extra].map(slug => ({ slug, listing: index.products.find(p => p.slug === slug), role: roles.get(slug) }));
   const { products, facts, unresolved } = await adviceEvidence(selected, rolesToCheck, plans, { fetcher, now, offline }, untrusted);
-  const priority = researchFocus(searches);
+  const priority = researchFocus(searches, launch.focus);
   const count = searches.length ? 4 : 2;
-  const ordinary = selected.filter((p, i) => p.listing && (priority.has(p.slug) || !products[i]!.claims.length)).slice(0, count);
+  const ordinary = new Set(selected.filter((p, i) => p.listing && (priority.has(p.slug) || !products[i]!.claims.length)).slice(0, count));
   const targets = selected.flatMap((row, i) => {
     const { listing, slug } = row;
-    if (!listing || (!ordinary.includes(row) && !launch.focus.has(slug))) return [];
+    if (!listing || (!ordinary.has(row) && !launch.focus.has(slug))) return [];
     return [{ listing, i, focus: priority.get(slug) ?? launch.focus.get(slug) ?? terms }];
   });
   const pages = offline ? [] : await Promise.all(targets.map(async ({ listing, i, focus }) => ({

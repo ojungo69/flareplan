@@ -127,6 +127,17 @@ it("does not reopen D1 for a dotted model version or a longer product name", asy
   expect(result).toMatchObject({ decision_updates: { sources: [{}, { matched: 0 }, {}] } });
 });
 
+it("does not override an unresolved tag with a title alone or discard the requirement phrase", async () => {
+  await seedDecision(example());
+  const tag = "[D1](https://developers.cloudflare.com/mismatch/)";
+  const live = { ...coverage, [CHANGES]: announcement(10, "D1 now supports lunar telemetry", tag) +
+    announcement(11, "D1 adds conditional writes", tag) + end };
+  const { result } = await run("changes", ["--updates"], live);
+  expect(result).toMatchObject({ decision_updates: { sources: [
+    { matched: 1, items: [{ selected: [], capabilities: ["atomic-conditional-write"] }] }, {}, {},
+  ] } });
+});
+
 it.each(["D1.3", "D1x"])("does not create a D1 update at the edge of a filtered %s excerpt", async label => {
   await seedDecision(example());
   const text = ("Release details " + "Background. ".repeat(30)).slice(0, 297) + " " + label + " was introduced.";

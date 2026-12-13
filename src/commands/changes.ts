@@ -142,7 +142,7 @@ export const changes: Command = (argv, ctx) =>
       }),
     );
     const refreshed = sync ? ` ${sync.summary}.` : "";
-    const reviews = watch?.report(index, publications.fields.updates?.sources, options.publicationOffset, untrusted, actions);
+    const reviews = watch?.report(index, untrusted, actions, publications.fields.updates?.sources, options.publicationOffset);
     return {
       parts: {
         results: [...open, { directory: { ...state, basis: "catalog" }, unclassified_products: fresh.map((p) => p.slug), listing_changes, ...(sync ? { source_refresh: { checked_at: ctx.now, facts: sync.results } } : {}), ...publications.fields, ...reviews }],

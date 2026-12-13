@@ -149,8 +149,8 @@ function collect(window: SourceWindow, records: RecordRead[], search: Search | u
     const record = unique(window, raw, seen, surface);
     if (!record) continue;
     added++;
-    if (!search) continue;
     if (window.date_range) recordDay(window.date_range, record.date);
+    if (!search) continue;
     showMatch(window, record, search);
   }
   return added;

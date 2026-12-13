@@ -6,6 +6,24 @@ import { dependencies, distinctAdditions, listingKey, matchingAdditions, type ro
 type Alternatives = ReturnType<typeof compareDesigns>;
 type Roles = ReturnType<typeof roleEvidence>;
 type Leads = Awaited<ReturnType<typeof recentOptions>>["leads"];
+
+// A secondary reference to an excluded product does not invalidate a different named provider.
+export function leadSubject(lead: Leads[number]) {
+  if (lead.unresolved_tags) return null;
+  const named = lead.product_links.filter(link => link.title_subject);
+  if (named.length === 1) return named[0]!.product;
+  const tags = lead.product_links.filter(link => link.kind === "changelog_tag");
+  const ids = tags.length ? tags.map(l => l.product) : [...new Set([
+    ...lead.product_ids, ...lead.product_links.filter(l => l.in_passage).map(l => l.product),
+  ])];
+  return ids.length === 1 ? ids[0]! : null;
+}
+
+export function allowedLead(lead: Leads[number], omit: Set<string>) {
+  const product = leadSubject(lead);
+  return product ? !omit.has(product) : !lead.product_ids.some(id => omit.has(id));
+}
+
 type Path = Alternatives["baseline"];
 type Source = { url_ref: string; quote_ref: string };
 type Reading = {
@@ -122,7 +140,7 @@ function comparisons(roles: Roles, reference: Reference | undefined, current: st
     const supported_alternatives = role.supported_by.filter(id => !inReference(id));
     const fresh = distinctAdditions(new_listings, known);
     const announcement_refs = leads.filter(lead => lead.direct_role_indexes.includes(role.index) &&
-      !lead.product_ids.some(id => omit.has(id))).map(lead => lead.ref);
+      allowedLead(lead, omit)).map(lead => lead.ref);
     const documentation_matches = documents(role, context, known);
     if (!supported_alternatives.length && !fresh.length && !announcement_refs.length && !documentation_matches.length) return [];
     return [{

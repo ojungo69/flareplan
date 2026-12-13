@@ -36,7 +36,7 @@ async function run(args: string[], pages: Record<string, string> = {}, slow?: st
     profile: { workers_plan: string | null; workers_plan_source: string; zone_plan: string | null; current_products: string[]; project: unknown };
     options: { id: string; products: string[]; added: string[]; plan_changes: string[]; tradeoff: string; skip_when: string }[];
     products: { slug: string; access: { state: string; scope: string }; claims: { kind: string; capability: string }[] }[];
-    emerging: { new_listings: string[] | null; leads: unknown[] };
+    emerging: { new_listings: string[] | null; leads: unknown[]; investigations: unknown[] };
     facts: { id: string; freshness: string; url_ref: string; quote_ref: string | null }[];
   };
   return { raw, env, exit, requests, result };
@@ -122,6 +122,53 @@ it("keeps an incidental link as reading even when it is the only named product i
     investigations: [{ product: null, basis: "article_only" }],
   });
   expect(requests).not.toContain(orbitRoot);
+});
+
+it("does not discard a new service because a reference elsewhere in the story is excluded", async () => {
+  const body = afterLaunch[BLOG].replace("]]>", "Other work. ".repeat(55) +
+    '<a href="https://developers.cloudflare.com/artifacts/">Artifacts</a>]]>');
+  const { result } = await run(["--query", "Archive waveforms without Git"], {
+    ...afterLaunch, [BLOG]: body, [directory]: afterLaunch[directory] +
+      "\n[**Artifacts** Git repositories](https://developers.cloudflare.com/artifacts/)",
+  });
+  expect(result.emerging).toMatchObject({
+    investigations: [{ product: "orbit", basis: "blog_link", documentation: "direct_match" }],
+  });
+});
+
+it("keeps independent products when the main provider has a second tag for an excluded product", async () => {
+  const docs = "https://developers.cloudflare.com/";
+  const feed = docs + "changelog/";
+  const { loadSeedFacts } = await import("../../src/discover/catalog.ts");
+  const support = loadSeedFacts().find(s => s.id === "SF-row-queues")!;
+  const { result } = await run(["--query", "Use a background job queue. Collect lunar telemetry without Git.",
+    "--roles", "background job queue,lunar telemetry", "--current", "queues"], {
+    [directory]: afterLaunch[directory] + "\n[**Queues** Background job queue](" + docs + "queues/)\n" +
+      "[**Artifacts** Git repositories](" + docs + "artifacts/)",
+    [support.url]: "# " + support.section + "\n\n" + support.context,
+    [feed]: "[<h2>Orbit Vault now supports lunar telemetry</h2>](" + feed + "post/2026-12-06-news/)\n\n" +
+      "[Orbit Vault](" + orbitRoot + ") [Artifacts](" + docs + "artifacts/)\n\nDetails.\n\n```json\n" +
+      JSON.stringify({ "@type": "BlogPosting", url: feed }) + "\n```",
+  });
+  expect(result).toMatchObject({
+    role_comparisons: expect.arrayContaining([expect.objectContaining({ role_index: 1, keep_products: ["queues"] })]),
+    emerging: { investigations: [{ role_index: 1, product: "orbit", keep_products: ["queues"] }] },
+  });
+});
+
+it("combines an ordinary and a release-specific job on one product read", async () => {
+  const feed = "https://developers.cloudflare.com/changelog/";
+  const { result, requests } = await run(["--query", "Two jobs", "--roles", "archive waveforms,lunar telemetry"], {
+    [directory]: "[**Orbit Vault** Archive waveforms.](" + orbitRoot + ")\n" +
+      "[**Star** Lunar telemetry.](https://developers.cloudflare.com/star/)",
+    [feed]: "[<h2>Orbit Vault now supports lunar telemetry</h2>](" + feed + "post/2026-12-06-telemetry/)\n\n" +
+      "[Orbit Vault](" + orbitRoot + ")\n\nMore information.\n\n```json\n" + JSON.stringify({ "@type": "BlogPosting", url: feed }) + "\n```",
+    [orbitRoot]: "# Orbit Vault\n\nArchive waveforms at the edge.\n\nCollect lunar telemetry from a sensor.",
+  });
+  expect(requests.filter(url => url === orbitRoot)).toHaveLength(1);
+  expect(result.emerging.investigations).toContainEqual(expect.objectContaining({
+    role_index: 1, product: "orbit", documentation: "direct_match",
+  }));
 });
 
 it("keeps new listing research separate if an update source failed", async () => {

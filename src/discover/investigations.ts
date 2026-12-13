@@ -2,7 +2,7 @@ import type { citePages } from "../commands/products.ts";
 import type { adviceEvidence } from "./advice-evidence.ts";
 import { localQuery } from "./product-search.ts";
 import { directRoleMatcher, type recentOptions } from "./recent-options.ts";
-import { canInvestigate, type compareRoles } from "./role-comparisons.ts";
+import { allowedLead, canInvestigate, type compareRoles, leadSubject } from "./role-comparisons.ts";
 import { distinctAdditions, type roleSearches } from "./role-search.ts";
 
 type Roles = ReturnType<typeof roleSearches>;
@@ -10,19 +10,6 @@ type Job = Roles[number]["terms"];
 type Lead = Awaited<ReturnType<typeof recentOptions>>["leads"][number];
 type Reading = ReturnType<typeof citePages> & { slug: string };
 type Products = Awaited<ReturnType<typeof adviceEvidence>>["products"];
-
-// Multiple references in one story do not establish which product supplies the feature.
-function subject(lead: Lead, listed: Set<string>) {
-  if (lead.unresolved_tags) return null;
-  const named = lead.product_links.filter(link => link.title_subject);
-  if (named.length === 1 && listed.has(named[0]!.product)) return named[0]!.product;
-  const tags = lead.product_links.filter(link => link.kind === "changelog_tag");
-  const ids = tags.length ? tags.map(l => l.product) : [...new Set([
-    ...lead.product_ids, ...lead.product_links.filter(l => l.in_passage).map(l => l.product),
-  ])];
-  if (ids.length !== 1 || !listed.has(ids[0]!)) return null;
-  return ids[0]!;
-}
 
 type Trail = {
   role_index: number | null;
@@ -32,13 +19,18 @@ type Trail = {
   leads: Lead[];
 };
 
+function relevant(lead: Lead, role: number | null, omit: Set<string>) {
+  const direct = role === null ? lead.direct_match : lead.direct_role_indexes.includes(role);
+  return direct && allowedLead(lead, omit);
+}
+
 function forJob(role: number | null, job: Job, additions: string[], leads: Lead[], listed: Set<string>) {
   if (!canInvestigate(job) || job.formConflict || !job.phrase) return [];
   const found = new Map<string | null, Trail>();
   for (const lead of leads) {
-    if (role === null ? !lead.direct_match : !lead.direct_role_indexes.includes(role)) continue;
-    if (lead.product_ids.some(id => job.omit.has(id)) || lead.product_links.some(l => job.omit.has(l.product))) continue;
-    const product = subject(lead, listed);
+    if (!relevant(lead, role, job.omit)) continue;
+    const subject = leadSubject(lead);
+    const product = subject && listed.has(subject) ? subject : null;
     const previous = found.get(product);
     if (previous) {
       previous.leads.push(lead);

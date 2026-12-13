@@ -68,11 +68,15 @@ type RoleSearches = ReturnType<typeof roleSearches>;
 type Products = Awaited<ReturnType<typeof adviceEvidence>>["products"];
 
 /** Preserve all jobs for a shared product in a single bounded documentation read. */
-export function researchFocus(roles: RoleSearches) {
+export function researchFocus(roles: RoleSearches, extra: Map<string, { phrase: string }>) {
   const targets = new Map<string, string[]>();
   for (const { candidates, terms } of roles) {
     const first = candidates[0];
     if (first) targets.set(first, [...(targets.get(first) ?? []), terms.phrase]);
+  }
+  for (const [slug, focus] of extra) {
+    const primary = targets.get(slug);
+    if (primary && !primary.includes(focus.phrase)) primary.push(focus.phrase);
   }
   return new Map([...targets].map(([slug, phrases]) => [slug, goalQuery(phrases.join(". "))]));
 }

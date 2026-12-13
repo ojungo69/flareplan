@@ -53,9 +53,11 @@ function publicationSignals(index: ProductIndex) {
   }]));
   return (source: Source, item: Reading) => {
     const { title, excerpt } = item;
-    const links = resolve(source, item).links.filter(l => l.kind === "changelog_tag" || l.in_passage);
-    const named = identify(title, source === "wrangler" ? excerpt : "");
-    const ids = [...new Set([...links.map(l => l.product), ...named.product_ids])];
+    const resolved = resolve(source, item);
+    const links = resolved.links.filter(l => l.kind === "changelog_tag" || l.in_passage);
+    const releaseNotes = source === "wrangler" ? excerpt : "";
+    const named = resolved.unresolved_tags ? [] : identify(title, releaseNotes).product_ids;
+    const ids = [...new Set([...links.map(l => l.product), ...named])];
     // Match concrete phrases in the passages we can display. Never report a capability as satisfied.
     const terms = [title, excerpt].flatMap(t => guessCapabilities(t, phrases).map(h => h.capability));
     return { ids, terms: [...new Set(terms)], links };
@@ -91,7 +93,7 @@ export function decisionUpdates(model: Pick<Model, "requirements" | "decisions">
     const excerpt = clip(item.excerpt || item.body);
     records.get(source)!.push(publicationSlice(item, clip(item.title), excerpt));
   }
-  function report(index: ProductIndex, windows: Window[] = [], offset = 0, untrusted: Untrusted[], actions: Action[]) {
+  function report(index: ProductIndex, untrusted: Untrusted[], actions: Action[], windows: Window[] = [], offset = 0) {
     const lookup = publicationSignals(index);
     const sources = windows.map(({ source, status }) => {
       let matched = 0;

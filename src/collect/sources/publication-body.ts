@@ -40,11 +40,48 @@ const hidden = new Set(["script", "style", "template", "noscript", "pre", "code"
 const voidElements = new Set(["area", "base", "br", "col", "embed", "hr", "img", "input", "link", "meta", "param", "source", "track", "wbr"]);
 const blocks = new Set(["p", "div", "section", "br", "li", "blockquote", "td", "tr", "figure", "h1", "h2", "h3", "h4", "h5", "h6"]);
 
+interface Anchor { url: string; start: number; end: number }
+
+const spaces = (s: string) => s.replace(/\s+/gu, " ").trim();
+
+// Rendering a prefix can leave emphasis open. Project the entire article with temporary marks at
+// label positions. Only keep offsets when restoring the labels reproduces the original visible text.
+function projectLinks(prose: string, anchors: Anchor[], plain: string): PublicationLink[] {
+  const marker = /[\uE000-\uE01F]/gu;
+  if (!anchors.length || prose.search(marker) >= 0 || plain.search(marker) >= 0) return [];
+  const fields = new Map<string, { label: string; url: string }>();
+  let marked = "", cursor = 0;
+  for (const { start, end, url } of anchors.sort((a, b) => a.start - b.start)) {
+    if (start < cursor || end <= start) continue;
+    const label = spaces(toPlainText(prose.slice(start, end)));
+    if (!label) continue;
+    const mark = String.fromCodePoint(0xE000 + fields.size);
+    fields.set(mark, { label, url });
+    marked += prose.slice(cursor, start) + mark;
+    cursor = end;
+    if (fields.size >= linkLimit) break;
+  }
+  const links: PublicationLink[] = [];
+  let delta = 0;
+  const restored = spaces(toPlainText(marked + prose.slice(cursor))).replace(marker, (mark: string, offset: number) => {
+    const field = fields.get(mark);
+    if (!field) return mark;
+    links.push({ ...field, start: offset + delta });
+    delta += field.label.length - mark.length;
+    return field.label;
+  });
+  return restored === spaces(plain) ? links : [];
+}
+
 /** RSS article content is HTML inside CDATA. Keep prose only, without interpreting markup or loading links. */
-function htmlProse(markup: string, links?: PublicationLink[]): string {
+function htmlProse(markup: string, links: Anchor[]): string {
   const chunks: string[] = [];
   const ignored: boolean[] = [];
   let length = 0;
+  const append = (text: string) => {
+    chunks.push(text);
+    length += text.length;
+  };
   let anchor: { url: string; start: number } | undefined;
   const parser = sax.parser(false, { lowercase: true, position: false });
   parser.onopentag = ({ name, attributes }) => {
@@ -52,35 +89,35 @@ function htmlProse(markup: string, links?: PublicationLink[]): string {
     const invisible = /(?:^|;)\s*(?:display\s*:\s*none|(?:content-)?visibility\s*:\s*hidden)\s*(?:!\s*important\s*)?(?:;|$)/i.test(style);
     const omit = ignored.at(-1) || hidden.has(name) || Object.hasOwn(attributes, "hidden") || attributes["aria-hidden"] === "true" || invisible;
     if (!voidElements.has(name)) ignored.push(omit);
-    if (blocks.has(name) || omit) chunks.push(" ");
-    if (name === "a" && links && !omit && typeof attributes.href === "string" && attributes.href.startsWith(docsRoot)) {
-      anchor = { url: attributes.href, start: chunks.length };
+    if (blocks.has(name) || omit) append(" ");
+    if (name === "a" && !omit && typeof attributes.href === "string" && attributes.href.startsWith(docsRoot)) {
+      anchor = { url: attributes.href, start: length };
     }
   };
   parser.onclosetag = name => {
-    if (name === "a" && anchor && links) {
-      if (length <= BODY_LIMIT && links.length < linkLimit) {
-        const label = chunks.slice(anchor.start).join("").replace(/\s+/gu, " ").trim();
-        const end = chunks.join("").replace(/\s+/gu, " ").trim().length;
-        links.push({ url: anchor.url, label, start: end - label.length });
-      }
+    if (name === "a" && anchor) {
+      if (links.length < linkLimit) links.push({ ...anchor, end: length });
       anchor = undefined;
     }
     if (!voidElements.has(name)) ignored.pop();
-    if (blocks.has(name)) chunks.push(" ");
+    if (blocks.has(name)) append(" ");
   };
   parser.ontext = text => {
     if (ignored.at(-1)) return;
-    length += text.length;
-    chunks.push(text);
+    append(text);
   };
   parser.write("<article>" + markup + "</article>").close();
   return chunks.join("");
 }
 
 export function rssBody(markup: string, truncated: boolean): BodyText {
-  const links: PublicationLink[] = [];
-  return withVisibleLinks(bounded(htmlProse(markup, links), truncated), links);
+  const anchors: Anchor[] = [];
+  const prose = htmlProse(markup, anchors);
+  const links = anchors.map(({ start, end, url }) => {
+    const label = spaces(prose.slice(start, end));
+    return { url, label, start: spaces(prose.slice(0, end)).length - label.length };
+  });
+  return withVisibleLinks(bounded(prose, truncated), links);
 }
 
 const footerHeading = /^(?:Related tags|Subscribe to receive notifications of new posts)$/;
@@ -115,20 +152,31 @@ function articleLines(input: string, title: string): { paragraphs: string[]; end
   return { paragraphs, ended: false };
 }
 
-function markdownLinks(prose: string): PublicationLink[] {
-  const input = wholeTokenPrefix(prose, BODY_LIMIT);
-  if (!input.includes(docsRoot)) return [];
-  const links: PublicationLink[] = [];
-  let offset = 0;
-  for (const token of new Lexer({ gfm: false }).inlineTokens(input)) {
-    if (!input.startsWith(token.raw, offset)) break;
+function inlineAnchors(tokens: Token[], input: string, start: number, code: { begin: number; end: number }[], links: Anchor[]) {
+  let offset = start;
+  for (const token of tokens) {
+    if (links.length >= linkLimit || !input.startsWith(token.raw, offset)) break;
+    const begin = offset;
     offset += token.raw.length;
-    if (token.type !== "link" || !token.href.startsWith(docsRoot)) continue;
-    const end = toPlainText(input.slice(0, offset)).replace(/\s+/gu, " ").trim().length;
-    links.push({ url: token.href, label: token.text, start: end - token.text.length });
-    if (links.length === linkLimit) break;
+    if (token.type === "codespan") {
+      code.push({ begin, end: offset });
+    } else if (token.type === "em" || token.type === "strong") {
+      inlineAnchors(token.tokens ?? [], input, begin + (token.type === "em" ? 1 : 2), code, links);
+    } else if (token.type === "link" && token.href.startsWith(docsRoot) && token.raw.startsWith("[")) {
+      const close = token.raw.indexOf("](");
+      if (close > 1) links.push({ url: token.href, start: begin + 1, end: begin + close });
+    }
   }
-  return links;
+}
+
+function markdownLinks(input: string, html: Anchor[], plain: string): PublicationLink[] {
+  if (!html.length && !input.includes(docsRoot)) return [];
+  const links: Anchor[] = [];
+  const tokens = new Lexer({ gfm: false }).inlineTokens(input);
+  const code: { begin: number; end: number }[] = [];
+  inlineAnchors(tokens, input, 0, code, links);
+  links.push(...html.filter(a => !code.some(c => a.start < c.end && a.end > c.begin)));
+  return projectLinks(input, links, plain);
 }
 
 /** Official Markdown sometimes places the title only in front matter and starts the body with navigation links. */
@@ -142,6 +190,8 @@ export function markdownBody(markdown: string, title: string): BodyText {
   const { paragraphs, ended } = articleLines(input, title);
   const prose = paragraphs.join("\n");
   const markup = /<\/?[a-z][\w-]*(?=[\s/>])/i.test(prose);
-  const visible = markup ? htmlProse(prose) : prose;
-  return withVisibleLinks(bounded(toPlainText(visible), !ended && markdown.length > BODY_INPUT_LIMIT), markdownLinks(visible));
+  const html: Anchor[] = [];
+  const visible = markup ? htmlProse(prose, html) : prose;
+  const plain = toPlainText(visible);
+  return withVisibleLinks(bounded(plain, !ended && markdown.length > BODY_INPUT_LIMIT), markdownLinks(visible, html, plain));
 }
