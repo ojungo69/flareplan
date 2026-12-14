@@ -10,7 +10,7 @@ const { version } = JSON.parse(doc("package.json"));
 it.each(["README.md", "README.ja.md", "plugin/README.md", "docs/mcp-clients.md"])(
   "offers a direct, versioned install for every agent before local setup in %s", file => {
     const body = doc(file);
-    const first = body.split(/(?:pnpm dlx|node plugin\/prepare|npm install|pnpm install)/, 1)[0]!;
+    const first = body.split(/(?:node plugin\/prepare|pnpm install|node src\/cli)/, 1)[0]!;
     const repo = "ojungo69/flareplan";
     const git = "https://github.com/" + repo;
     expect(first).toContain("codex plugin marketplace add " + repo + "@v" + version + " && codex plugin add flareplan@flareplan");
@@ -20,12 +20,17 @@ it.each(["README.md", "README.ja.md", "plugin/README.md", "docs/mcp-clients.md"]
   },
 );
 
-it("publishes the same checksum file that the installation instructions read", () => {
+it("checks the public server before running the versioned file as a manual MCP server", () => {
   const steps = doc("CONTRIBUTING.md");
   const install = doc("docs/mcp-clients.md");
+  const server = "flareplan-" + version + ".mjs";
+  expect(steps).toContain("SHA256SUMS");
+  expect(steps).toContain("--check plugin/release.txt");
+  expect(install).toContain(server);
   for (const tool of ["sha256sum", "shasum -a 256"]) {
-    expect(steps).toContain(tool + " flareplan-*.tgz > SHA256SUMS");
-    expect(install).toContain(tool + " -c SHA256SUMS");
+    const check = install.indexOf(tool + " -c SHA256SUMS");
+    expect(check).toBeGreaterThan(0);
+    expect(install.indexOf("node " + server)).toBeGreaterThan(check);
   }
 });
 
@@ -43,14 +48,9 @@ it("shows how to replace the old marketplace before registering a same-name loca
   expect(local.split("## Optional Claude Code hooks")[1]).toContain('export PATH="$PWD/plugin/scripts:$PATH"');
 });
 
-it.each(["README.md", "README.ja.md", "docs/mcp-clients.md"])("pins package manager examples to the same GitHub asset in %s", file => {
+it.each(["README.md", "README.ja.md", "docs/mcp-clients.md", "plugin/README.md", "CONTRIBUTING.md"])("has no retired package installation or publishing recipe in %s", file => {
   const body = doc(file);
-  expect(body).toContain(`https://github.com/ojungo69/flareplan/releases/download/v${version}/flareplan-${version}.tgz`);
-  expect(body).toContain("pnpm dlx --package=");
-  expect(body).toContain("bunx --bun --ignore-scripts --package");
-  expect(body).toContain("yarn dlx -p");
-  expect(body).toContain("npm install --ignore-scripts");
-  expect(body).toContain("flareplan-plugin");
+  expect(body).not.toMatch(/\b(?:npm|bun|pnpm|yarn)\s+(?:install\s+--ignore-scripts|install\s+flareplan|add\s+["']?flareplan|pack\b|publish\b|stage\b|dlx\b|--bun\b)|\bbunx\b|\bflareplan-plugin\b|\.tgz\b|node_modules\/\.bin\/flareplan/i);
   expect(body).not.toMatch(/\b(?:npm|npx)\s[^\n]*--allow-remote/);
 });
 const reviewPaths = (file: string) => [...doc(file).matchAll(/flareplan review (?:--\S+ )*(\S+\.json)/g)].map((m) => m[1]!);

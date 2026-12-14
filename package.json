@@ -1,25 +1,8 @@
 {
   "name": "flareplan",
-  "version": "0.8.0",
+  "version": "0.9.0",
+  "private": true,
   "description": "Choose and combine Cloudflare services for your project and plan, check recent releases and revisit decisions",
-  "keywords": [
-    "cloudflare",
-    "cloudflare-workers",
-    "wrangler",
-    "architecture",
-    "adr",
-    "design-decisions",
-    "static-analysis",
-    "claude-code",
-    "codex",
-    "grok-build",
-    "antigravity",
-    "bun",
-    "mcp",
-    "coding-agents",
-    "model-context-protocol",
-    "cli"
-  ],
   "homepage": "https://github.com/ojungo69/flareplan#readme",
   "bugs": {
     "url": "https://github.com/ojungo69/flareplan/issues"
@@ -35,25 +18,9 @@
     "node": ">=22.18"
   },
   "packageManager": "pnpm@12.28.0",
-  "bin": {
-    "flareplan": "dist/cli.js",
-    "flareplan-mcp": "dist/mcp.js",
-    "flareplan-plugin": "plugin/prepare.mjs"
-  },
-  "files": [
-    "dist/",
-    "catalog/",
-    "plugin/",
-    ".claude-plugin/",
-    ".agents/plugins/marketplace.json",
-    "docs/mcp-clients.md",
-    "NOTICE",
-    "README.ja.md"
-  ],
   "scripts": {
     "dev": "node src/cli.ts",
     "build": "node -e \"fs.rmSync('dist', { recursive: true, force: true })\" && tsc -p tsconfig.build.json",
-    "prepack": "npm run build",
     "typecheck": "tsc -p tsconfig.json",
     "test": "vitest run",
     "eval:shortlist": "node evals/shortlist/run.ts",

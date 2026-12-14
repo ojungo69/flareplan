@@ -6,7 +6,7 @@ import { main } from "./main.ts";
 export { main };
 
 // Never let an exception escape: anything unexpected is an internal error (exit 5). Runs only when this file is
-// the entry point (also through an npm bin symlink), so tests can import main.
+// the entry point (also through a symlink), so tests can import main.
 // A script path that does not resolve (`node -e "import('./dist/cli.js')"` sets argv[1] to "extra") is not the entry point.
 const isEntry = (): boolean => {
   try {

@@ -12,7 +12,7 @@ requirement, investigate current product capabilities, and record the evidence a
 
 Use the plugin's MCP tools in Codex, Claude Code, Grok Build or Antigravity. A host can prefix tool names with
 the server name. A normal install already supplies the public research server. Use its tools directly.
-Do not ask the user to install a CLI, Node.js or Bun for these tools. Query matching happens locally.
+These tools need no separate CLI or runtime setup. Query matching happens locally.
 The default plugin has no project directory. Never assume an account, CLI or project server is available.
 On a first connection failure, check whether the client reports a download, trust or startup error.
 Reconnecting after a timeout can resume a partial runtime transfer. Stop on a checksum mismatch.
@@ -139,8 +139,8 @@ as `flareplan_start` and `flareplan_discover`. With both `--repo` and `--allow-n
 `flareplan_record_source` verifies and records a quotation. Use the tool schemas your host advertises.
 [Client setup](https://github.com/ojungo69/flareplan/blob/main/docs/mcp-clients.md)
 
-When a tool is unavailable, a shell with the standalone CLI can run the corresponding command. For example,
-use `flareplan products search --query "<requirement words>" --archive --json`,
+If a tool is missing and you have a trusted FlarePlan source checkout, you can use its CLI.
+For example, run `flareplan products search --query "<requirement words>" --archive --json`,
 `flareplan products compare r2 kv --query "serving image files" --json`, or `flareplan products list --offline --json`.
 Commands below use `flareplan` for that executable. In Claude Code sessions started directly with
 `--plugin-dir` pointing to the plugin inside a FlarePlan installation, the bundled launcher

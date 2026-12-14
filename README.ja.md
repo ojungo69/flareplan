@@ -18,35 +18,35 @@
 
 ## プラグインを追加する
 
-macOSまたはLinuxで、使っているエージェントのコマンドを**1つだけ**実行します。
-Node.js、npm、Bunの事前インストールも、CloudflareへのログインやMCPの個別設定も不要です。
-[配布元とコード](https://github.com/ojungo69/flareplan/tree/v0.8.0/plugin)を確認してから追加してください。Grokのコマンドは信頼の承認を含みます。
+macOSまたはLinux（glibc）で、使っているエージェントのコマンドを**1つだけ**実行します。
+Gitとインターネット接続が必要です。Node.jsの事前インストール、Cloudflareへのログイン、MCPの個別設定は不要です。
+[配布元とコード](https://github.com/ojungo69/flareplan/tree/v0.9.0/plugin)を確認してください。Grokのコマンドは信頼の承認を含みます。
+導入済みの場合は、先に[旧版やローカル版からの切り替え](docs/mcp-clients.md#switch-installations)を確認してください。
 
 **Codex**
 
 ```sh
-codex plugin marketplace add ojungo69/flareplan@v0.8.0 && codex plugin add flareplan@flareplan
+codex plugin marketplace add ojungo69/flareplan@v0.9.0 && codex plugin add flareplan@flareplan
 ```
 
 **Claude Code**
 
 ```sh
-claude plugin install flareplan --marketplace 'https://github.com/ojungo69/flareplan.git#v0.8.0'
+claude plugin install flareplan --marketplace 'https://github.com/ojungo69/flareplan.git#v0.9.0'
 ```
 
 **Grok Build**
 
 ```sh
-grok plugin install 'ojungo69/flareplan@v0.8.0#plugin' --trust
+grok plugin install 'ojungo69/flareplan@v0.9.0#plugin' --trust
 ```
 
 **Antigravity CLI**
 
 ```sh
-agy plugin install https://github.com/ojungo69/flareplan/tree/v0.8.0/plugin
+agy plugin install https://github.com/ojungo69/flareplan/tree/v0.9.0/plugin
 ```
 
-既に導入済みの場合は、[旧版やローカル版からの切り替え](docs/mcp-clients.md#switch-installations)を先に確認してください。
 新しいセッションを開き、上の例に「**FlarePlanで調べて**」を添えて依頼してください。
 利用中の製品と分かっているプランを伝えると、新しい発表も含めて比較できます。
 
@@ -54,84 +54,56 @@ agy plugin install https://github.com/ojungo69/flareplan/tree/v0.8.0/plugin
 プラグインに記録したSHA-256と照合し、2回目からはほかのエージェントでも再利用します。
 既定ではプロジェクトもアカウントも読みません。[対応環境・キャッシュ・更新](docs/mcp-clients.md#add-the-plugin)
 
-<details>
-<summary><strong>同じ例をターミナルで試す</strong></summary>
+## プロジェクトを指定する場合とCLIを使う場合
 
-Node.js 22.18以降とpnpmがあれば、以下のコマンドで上の例を試せます。GitHubから指定バージョンを取得し、同梱の資料で比較します。Cloudflareへのログイン、APIキー、プロジェクトの指定は不要です。
-
-```sh
-asset="https://github.com/ojungo69/flareplan/releases/download/v0.8.0/flareplan-0.8.0.tgz"
-pnpm dlx --package="$asset" flareplan recommend \
-  --query "公開ウェブを検索し、社内の非公開資料も検索したい。" \
-  --roles "live web search,managed retrieval" --current ai-gateway \
-  --ga-only --offline --allow-needs --lang ja
-```
+ほかのMCPクライアントで公開情報を調べるには、Node.js 22.18以降で[単体のMCPサーバー](docs/mcp-clients.md#standalone-mcp-server)を使えます。
+[GitHubリリース](https://github.com/ojungo69/flareplan/releases/tag/v0.9.0)の `flareplan-0.9.0.mjs` を `SHA256SUMS` で照合してから登録します。
+CLIや特定のプロジェクトの読み取りには、[ソース版](docs/mcp-clients.md#install-from-a-source-tag)を使います。
 
 <details>
-<summary><strong>Bun、Yarn、npmで試す</strong></summary>
+<summary><strong>ソース版を準備して、同じ例をターミナルで試す</strong></summary>
 
-**Bun** ならNode.jsをインストールせずに実行できます。
+Node.js 22.18以降とpnpm 12.28.0を使います。最後のコマンドは同梱の資料で比較します。プロジェクトの指定もAPIキーも不要です。
 
 ```sh
-asset="https://github.com/ojungo69/flareplan/releases/download/v0.8.0/flareplan-0.8.0.tgz"
-bunx --bun --ignore-scripts --package "$asset" flareplan recommend \
+git clone --depth 1 --branch v0.9.0 https://github.com/ojungo69/flareplan.git
+cd flareplan
+pnpm install --frozen-lockfile
+node src/cli.ts recommend \
   --query "公開ウェブを検索し、社内の非公開資料も検索したい。" \
   --roles "live web search,managed retrieval" --current ai-gateway \
   --ga-only --offline --allow-needs --lang ja
 ```
-
-**Yarn 4**
-
-```sh
-asset="https://github.com/ojungo69/flareplan/releases/download/v0.8.0/flareplan-0.8.0.tgz"
-YARN_ENABLE_SCRIPTS=false yarn dlx -p "flareplan@$asset" flareplan recommend \
-  --query "公開ウェブを検索し、社内の非公開資料も検索したい。" \
-  --roles "live web search,managed retrieval" --current ai-gateway \
-  --ga-only --offline --allow-needs --lang ja
-```
-
-**npm** はダウンロードしたファイルから導入できます。空のフォルダに[リリースをダウンロードして照合](docs/mcp-clients.md#install-a-release-archive)した後、次のコマンドを実行してください。
-
-```sh
-npm install --ignore-scripts --prefix . ./flareplan-0.8.0.tgz
-./node_modules/.bin/flareplan recommend \
-  --query "公開ウェブを検索し、社内の非公開資料も検索したい。" \
-  --roles "live web search,managed retrieval" --current ai-gateway \
-  --ga-only --offline --allow-needs --lang ja
-```
-
-</details>
 
 `needs_input` は確認事項が残っている状態です。`--allow-needs` はその表示を維持して正常終了させます。最新の公開情報を調べるには `--offline` を `--archive` に置き換えてください。`--json` を付けると、引用、比較理由、候補ごとに残る確認事項も読めます。
 
 </details>
 
-## プロジェクトを指定する場合とCLIを使う場合
-
-特定のプロジェクトを読ませたい場合は、ローカルに専用のコピーを用意します。[配布パッケージからの導入](docs/mcp-clients.md#install-a-release-archive)はnpm、pnpm、Bun、Yarnに対応しています。`flareplan-plugin` がクライアント用のコピーを作成します。ほかのstdio対応クライアントは[MCPの直接登録](docs/mcp-clients.md#manual-mcp-registration)も利用できます。
-
 <details>
-<summary><strong>ソースからNode.jsとpnpmで導入する</strong></summary>
+<summary><strong>ローカルのプラグインを準備して登録する</strong></summary>
 
-Node.js 22.18以降とpnpm 12.28.0を使います。初期設定では公開情報のみを調べます。
+[ソース版の準備](docs/mcp-clients.md#install-from-a-source-tag)を `pnpm install --frozen-lockfile` まで実行し、同じフォルダで次のどちらかを選びます。
+生成先がすでにある場合は、`PLUGIN_PACKAGE` に `.local-plugins-` から始まる新しいフォルダ名を指定します。
+
+**公開情報のみ**
 
 ```sh
-git clone --depth 1 --branch v0.8.0 https://github.com/ojungo69/flareplan.git
-cd flareplan
-pnpm install --frozen-lockfile
 PLUGIN_PACKAGE="$PWD/.local-plugins"
 node plugin/prepare.mjs "$PLUGIN_PACKAGE"
 ```
 
-標準設定では公開情報だけを調べます。指定したプロジェクトを読み取り専用で参照できるようにする場合は、上の最後の2行を次のコマンドに置き換えます。パスは信頼できる対象プロジェクトの絶対パスに変えてください。生成先がすでにある場合は、`PLUGIN_PACKAGE` に `.local-plugins-` から始まる新しいフォルダ名を指定します。
+**依頼したときだけ、指定したプロジェクトも読み取る**
+
+パスは信頼できる対象プロジェクトの絶対パスに変えてください。
 
 ```sh
 PLUGIN_PACKAGE="$PWD/.local-plugins-advice"
 node plugin/prepare.mjs "$PLUGIN_PACKAGE" --advice-repo /absolute/path/to/project
 ```
 
-この場合も使えるツールは3つです。プロジェクトの書き換え、対象コードの実行、アカウントへの接続はできません。生成したフォルダには指定した場所が記録されるので、公開しないでください。
+どちらも使えるツールは3つです。プロジェクトの書き換え、対象コードの実行、アカウントへの接続はできません。
 
+導入済みの場合は、先に[切り替え手順](docs/mcp-clients.md#switch-installations)を確認してください。
 同じターミナルで使うクライアントの行を実行すると、`PLUGIN_PACKAGE` に指定したプラグインが登録されます。その後、新しいセッションを開いてください。
 
 | クライアント | プラグインの登録 |
@@ -141,7 +113,7 @@ node plugin/prepare.mjs "$PLUGIN_PACKAGE" --advice-repo /absolute/path/to/projec
 | Grok Build | `grok plugin install "$PLUGIN_PACKAGE/plugin" --trust` |
 | Antigravity CLI | `agy plugin install "$PLUGIN_PACKAGE/plugin"` |
 
-Grokのコマンドは生成先を信頼済みとして登録します。元のランタイムを移動せず、ローカルのパスが入った生成物は非公開にしてください。[クライアントごとの設定、更新と任意のフック](docs/mcp-clients.md)
+Grokのコマンドは生成先を信頼済みとして登録します。ソースとNode.jsは移動せず、ローカルのパスが入った生成物は非公開にしてください。[クライアントごとの設定、更新と任意のフック](docs/mcp-clients.md)
 
 </details>
 
@@ -166,7 +138,7 @@ Grokのコマンドは生成先を信頼済みとして登録します。元の�
 
 [Sandboxes と Containers は一般提供済み](https://developers.cloudflare.com/changelog/post/2026-04-13-containers-sandbox-ga/)です。ただし、Sandbox コンテナが使う[スケジューリング方式は公開ベータ](https://developers.cloudflare.com/sandbox/#containers)です。一般提供済みの機能だけを使いたい場合は、この依存関係が判断を左右します。[Artifacts との公式連携例](https://developers.cloudflare.com/artifacts/examples/sandbox-sdk-artifacts/)で、Git の使い方も確認できます。
 
-以下はソース版での実行例です。配布パッケージから導入した場合は、最初の行を省き、インストールしたコマンドを使います。
+[ソース版](docs/mcp-clients.md#install-from-a-source-tag)のフォルダで実行します。最初の行で、このターミナルから `flareplan` を呼び出せるようになります。
 
 ```sh
 export PATH="$PWD/plugin/scripts:$PATH"
@@ -277,7 +249,7 @@ flareplan products search --query "control plane" --archive --json
 
 ## はじめ方
 
-既存のプロジェクトをレビューする（リポジトリの最上位で）:
+FlarePlanの[ソース版](docs/mcp-clients.md#install-from-a-source-tag)のフォルダで `export PATH="$PWD/plugin/scripts:$PATH"` を実行し、同じターミナルでレビュー対象のリポジトリの最上位に移動します。
 
 ```sh
 flareplan init --json
@@ -338,7 +310,7 @@ flareplan report --format html > report.html             # JavaScript の無い 
 
 ```json
 {
-  "flareplan": "0.8.0",
+  "flareplan": "0.9.0",
   "schema_version": 1,
   "command": "check",
   "ok": true,
@@ -466,7 +438,7 @@ flareplan report --format html > report.html             # JavaScript の無い 
 |---|---|---|
 | 設計書の 12 の開発用ケース | 12 件すべて合格 | `evals/dev`、`pnpm eval:dev` |
 | 根拠の検証と検索に誤りを入れた試験 | 33件すべてを検出 | [試験内容](docs/eval/mutation.md) |
-| 同じMacで296件をオフライン比較 | 中央値が2.54秒から1.67秒に短縮。Node.js 22・24・26とBunでJSON全文と終了コードが一致。 | [計測条件と再現手順](docs/eval/performance.md) |
+| v0.7.0候補版で同じMacを使って296件をオフライン比較 | 中央値が2.54秒から1.67秒に短縮。Node.js 22・24・26でJSON全文と終了コードが一致。 | [計測条件と再現手順](docs/eval/performance.md) |
 | 公式の Cloudflare テンプレート 12 個での誤検知 | fail は 50 件中 0 件、critical も 50 件中 0 件 | `docs/eval/clean-corpus.md` |
 | 実在の一時的な D1（レベル 2） | 同時の確保 20 件で勝者は 1 件。対照では 20 件すべてが勝者になった。tested の強い合格 | `docs/eval/d1-level2.md` |
 | 実在のプロジェクトとアカウント（読み取りだけ） | 予想した 3 つの指摘のうち 2 つ。アカウントの照合は正しく unknown のまま | `docs/eval/dogfood-sync-hub.md` |
@@ -498,7 +470,7 @@ node evals/selection/replay.ts  # オフラインの出力全文と終了コー�
 pnpm mutation              # ミューテーション試験
 ./scripts/clean-corpus.sh  # 公式テンプレートでの誤検知
 pnpm build                 # dist/
-pnpm test:pack             # npm のパッケージを作り、入れて動かす
+pnpm test:pack             # CLI、プラグイン、配布用MCPサーバーをオフラインで検証
 ```
 
 設計: `docs/superpowers/specs/2026-12-06-flareplan-design.md`。計画: `docs/superpowers/plans/2026-12-06-flareplan.md`。

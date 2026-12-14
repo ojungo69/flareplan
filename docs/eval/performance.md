@@ -38,7 +38,8 @@ We used [Fast Anything 3.0.0](https://github.com/EL4CTEO/fast-anything/releases/
 and [Rust Anything 5.3.1](https://github.com/erkamyaman/rust-anything/releases/tag/v5.3.1)
 to examine the same workload. The Rust bridge could not directly represent the query type used
 by search. Moving a tiny tokenizer across that boundary on every call would still leave the repeated
-work. The TypeScript changes preserve a single package for Node and Bun. We did not benchmark a Rust
+work. At the time of this benchmark, the TypeScript changes kept the same implementation on both
+tested runtimes. We did not benchmark a Rust
 port.
 
 The profiler's function replay could not distinguish its planted errors. We treated that check as

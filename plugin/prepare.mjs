@@ -5,7 +5,6 @@ import { basename, dirname, join } from "node:path";
 import { pathToFileURL } from "node:url";
 
 const root = join(import.meta.dirname, "..");
-const runtime = process.versions.bun ? "bun" : "node";
 const read = (file) => readFileSync(join(root, file), "utf8");
 const json = (value) => JSON.stringify(value, null, 2) + "\n";
 
@@ -69,7 +68,7 @@ function bundle(repo, withHooks) {
     mcp.args = [server, "--allow-network", ...(repo ? ["--advice-repo", repo] : [])];
     // Codex 0.177 ignores absolute command names. Keep the paths as distinct arguments.
     if (file === "plugin/mcp.json") {
-      mcp.command = process.platform === "win32" ? runtime : "env";
+      mcp.command = process.platform === "win32" ? "node" : "env";
       if (mcp.command === "env") mcp.args.unshift(process.execPath);
     }
     files.set(file, json(config));
@@ -77,7 +76,7 @@ function bundle(repo, withHooks) {
   return files;
 }
 
-const usage = "Usage: flareplan-plugin <new-directory> [--advice-repo PATH] [--claude-hooks]";
+const usage = "Usage: node plugin/prepare.mjs <new-directory> [--advice-repo PATH] [--claude-hooks]";
 const args = process.argv.slice(2);
 const withHooks = args.length > 1 && args.at(-1) === "--claude-hooks";
 if (withHooks) args.pop();
