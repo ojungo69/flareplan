@@ -8,8 +8,10 @@ if [ "$#" -ne 0 ]; then
     echo "Usage: sh scripts/pack-smoke.sh [--release NEW_DIRECTORY]" >&2
     exit 2
   fi
-  out=$2
-  case "$out" in -*) die "choose a new release directory" ;; esac
+  case "$2" in
+    -*) die "choose a new release directory" ;;
+    *) out=$2 ;;
+  esac
   if [ -e "$out" ] || [ -L "$out" ]; then die "choose a new release directory"; fi
 fi
 REPO=$(CDPATH='' cd -- "$(dirname -- "$0")/.." && pwd)
