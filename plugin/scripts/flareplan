@@ -6,5 +6,5 @@ root=$(CDPATH='' cd -- "$(dirname -- "$0")/../.." && pwd) || exit 2
 if [ -f "$root/src/cli.ts" ]; then exec node "$root/src/cli.ts" "$@"; fi
 if [ -f "$root/dist/cli.js" ]; then exec node "$root/dist/cli.js" "$@"; fi
 # A plugin copied on its own (a marketplace install from a git repository copies only plugin/) has no CLI beside it.
-echo 'flareplan: this cached plugin has no adjacent CLI. Run the standalone flareplan command, or start Claude with claude --plugin-dir /absolute/path/to/flareplan/plugin to use the launcher and hooks from your installed package or source checkout.' >&2
+echo 'flareplan: this plugin has no adjacent CLI. Use its MCP tools or the standalone flareplan command. For optional hooks, prepare a local copy with --claude-hooks and load it with claude --plugin-dir /path/to/copy/plugin.' >&2
 exit 127

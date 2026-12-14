@@ -6,6 +6,26 @@ All notable changes to FlarePlan are recorded here. The format follows
 
 ## [Unreleased]
 
+## [0.8.0] - 2026-12-14
+
+### Added
+
+- Install directly from GitHub in Codex, Claude Code, Grok Build and Antigravity CLI on macOS or
+  glibc Linux (arm64 and x64). No preinstalled JavaScript runtime or package manager is required.
+  The first connection downloads a pinned public MCP server and a private Node.js runtime. The
+  launcher verifies downloads and cached files against SHA-256 digests shipped with the plugin.
+  A new connection can resume a runtime transfer interrupted by a client timeout.
+- The standalone release file includes the service catalog, the same public research commands and
+  dependency notices. Its only tools are recommendation, product search and comparison.
+
+### Changed
+
+- Keep service selection and permission boundaries in the main skill. Move detailed project
+  procedures to a linked reference so Antigravity reads the full skill. Add a shared plugin icon.
+- The default plugin has no project hooks. If you used Claude Code hooks from a checkout, prepare
+  a local copy with `--claude-hooks` and load that copy. Existing repository trust checks still apply.
+  Manual MCP registration, local CLI installs and `--advice-repo` remain available.
+
 ## [0.7.0] - 2026-12-14
 
 ### Added
@@ -513,7 +533,8 @@ The first release.
   `unknown` for account listings older than 7 days in every rule
   (`docs/superpowers/specs/2026-12-10-decisions.md`).
 
-[Unreleased]: https://github.com/ojungo69/flareplan/compare/v0.7.0...HEAD
+[Unreleased]: https://github.com/ojungo69/flareplan/compare/v0.8.0...HEAD
+[0.8.0]: https://github.com/ojungo69/flareplan/compare/v0.7.0...v0.8.0
 [0.7.0]: https://github.com/ojungo69/flareplan/compare/v0.6.0...v0.7.0
 [0.6.0]: https://github.com/ojungo69/flareplan/compare/v0.5.1...v0.6.0
 [0.5.1]: https://github.com/ojungo69/flareplan/compare/v0.5.0...v0.5.1

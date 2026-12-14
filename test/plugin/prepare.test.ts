@@ -80,19 +80,22 @@ it("prepares only the shared skill, marketplaces and public plugins, then starts
   expect(run(prepare, output).status).toBe(0);
   expect(statSync(output).mode & 0o077).toBe(0);
   const copied = [".agents/plugins/marketplace.json", ".claude-plugin/marketplace.json",
-    "plugin/plugin.json", "plugin/.antigravity-plugin/plugin.json", "plugin/skills/flareplan/SKILL.md"];
-  for (const file of copied) expect(read(join(output, file))).toBe(read(join(root, file)));
+    "plugin/plugin.json", "plugin/.antigravity-plugin/plugin.json", "plugin/skills/flareplan/SKILL.md",
+    "plugin/skills/flareplan/references/project.md", "plugin/assets/logo.png"];
+  for (const file of copied) expect(readFileSync(join(output, file)).equals(readFileSync(join(root, file)))).toBe(true);
+  expect(json(join(output, ".claude-plugin/marketplace.json")).plugins[0].description).toMatch(/GitHub installs/i);
   const claude = "plugin/.claude-plugin/plugin.json";
   const original = json(join(root, claude));
-  expect(original.hooks).toBe("./hooks/claude.json");
-  delete original.hooks;
+  expect(original.hooks).toBeUndefined();
+  expect(original.network.hosts).toContain("nodejs.org");
+  original.network.hosts = ["developers.cloudflare.com", "www.cloudflare.com", "blog.cloudflare.com", "raw.githubusercontent.com"];
   expect(json(join(output, claude))).toEqual(original);
   const configs = ["plugin/.mcp.json", "plugin/mcp.json", "plugin/mcp_config.json"];
   const entry = join(root, "src/mcp.ts");
   for (const file of configs) {
     const original = json(join(root, file));
     const server = original.mcpServers.flareplan;
-    expect(server.command).toBe("flareplan-mcp");
+    expect(server.command).toBe("sh");
     const portable = file === "plugin/mcp.json";
     const windows = process.platform === "win32";
     // Codex ignores an absolute command, even when the skill and plugin both appear installed.
@@ -109,6 +112,31 @@ it("prepares only the shared skill, marketplaces and public plugins, then starts
     cwd, json(join(root, "package.json")).version, entry);
   expect(smoke.status).toBe(0);
   expect(readdirSync(cwd)).toEqual(["local copy"]);
+});
+
+it("adds Claude hooks only on request and pins their host runtime outside the copied plugin", () => {
+  const output = join(cwd, "with hooks");
+  expect(run(prepare, output, "--claude-hooks").status).toBe(0);
+  const dir = join(output, "plugin");
+  expect(json(join(dir, ".claude-plugin/plugin.json")).hooks).toBe("./hooks/claude.json");
+  const { hooks } = json(join(dir, "hooks/claude.json"));
+  expect(Object.keys(hooks).sort()).toEqual(["PostToolUse", "SessionStart"]);
+  for (const type of ["PostToolUse", "SessionStart"]) {
+    const [command] = hooks[type][0].hooks;
+    expect(command).toMatchObject({ type: "command", timeout: 10 });
+    const entry = join(root, "src/hooks/run.ts");
+    expect([command.command, ...command.args].slice(-2)).toEqual([process.execPath, entry]);
+    for (const missing of [entry, process.execPath]) {
+      const [file, ...args] = [command.command, ...command.args].map(value =>
+        value === missing ? join(cwd, "was here $(touch selected)") : value);
+      const result = spawnSync(file, args, { cwd, input: "{}", encoding: "utf8", env: { PATH: "/bin:/usr/bin", HOME: cwd } });
+      expect(result).toMatchObject({ status: 0, stdout: "", stderr: "" });
+      expect(existsSync(join(cwd, "selected"))).toBe(false);
+    }
+  }
+  expect(hooks.PostToolUse[0].matcher).toBe("Edit|Write");
+  expect(json(join(dir, ".mcp.json")).mcpServers.flareplan.args).toEqual([join(root, "src/mcp.ts"), "--allow-network"]);
+  expect(existsSync(join(dir, "hooks/hooks.json"))).toBe(false);
 });
 
 it("can bind a separate read-only advice connection to one chosen directory in every layout", () => {

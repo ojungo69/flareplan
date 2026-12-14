@@ -23,6 +23,7 @@ missing=0
 for f in LICENSE NOTICE README.md README.ja.md docs/mcp-clients.md package.json dist/cli.js dist/mcp.js dist/hooks/run.js dist/collect/code/parse-worker.js dist/protocol/run-inputs-worker.js \
   .agents/plugins/marketplace.json .claude-plugin/marketplace.json plugin/plugin.json plugin/.claude-plugin/plugin.json \
   plugin/.antigravity-plugin/plugin.json plugin/.mcp.json plugin/mcp.json plugin/mcp_config.json plugin/prepare.mjs \
+  plugin/release.txt plugin/scripts/start-mcp plugin/assets/logo.png plugin/skills/flareplan/references/project.md \
   plugin/skills/flareplan/SKILL.md plugin/hooks/claude.json plugin/scripts/flareplan plugin/scripts/flareplan-hook plugin/scripts/flareplan-mcp; do
   grep -Fqx "$f" "$T/files.txt" || { echo "pack-smoke: the tarball lacks $f" >&2; missing=1; }
 done

@@ -3,8 +3,8 @@
   "mcpServers": {
     "flareplan": {
       "type": "stdio",
-      "command": "flareplan-mcp",
-      "args": ["--allow-network"]
+      "command": "sh",
+      "args": ["${PLUGIN_ROOT}/scripts/start-mcp"]
     }
   }
 }

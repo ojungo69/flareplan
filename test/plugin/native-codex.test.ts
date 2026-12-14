@@ -22,11 +22,29 @@ describe("the Codex marketplace plugin", () => {
     expect(file(`${dir}/skills/flareplan/SKILL.md`)).toMatch(/^---\nname: flareplan\n/);
   });
 
-  it("starts the same public-research runtime in portable and compatible hosts", () => {
+  it("shows the same square icon in the Codex, Claude and Antigravity plugin pickers", () => {
+    const ui = json("plugin/plugin.json").extensions["com.openai"].interface;
+    const paths = [ui.composerIcon, ui.logo, json("plugin/.claude-plugin/plugin.json").icon,
+      json("plugin/.antigravity-plugin/plugin.json").logo];
+    for (const path of paths) {
+      expect(path).toMatch(/^(?:\.\/)?assets\/logo\.png$/);
+      const bytes = readFileSync(new URL("plugin/" + path, root));
+      expect(bytes.subarray(1, 4).toString("ascii")).toBe("PNG");
+      const width = bytes.readUInt32BE(16);
+      expect(width).toBe(bytes.readUInt32BE(20));
+      expect(width).toBeGreaterThanOrEqual(512);
+      expect(width).toBeLessThanOrEqual(2048);
+    }
+  });
+
+  it("resolves the plugin's own launcher as a path argument even when the client has no FlarePlan command", () => {
     const portable = json("plugin/mcp.json");
     expect(portable.$schema).toBe("https://agent-plugins.org/schemas/1.0.0/mcp.schema.json");
-    const command = { command: "flareplan-mcp", args: ["--allow-network"] };
+    const command = { command: "sh", args: ["${PLUGIN_ROOT}/scripts/start-mcp"] };
     expect(portable.mcpServers).toEqual({ flareplan: { type: "stdio", ...command } });
-    expect(json("plugin/.mcp.json").mcpServers).toEqual({ flareplan: command });
+    expect(json("plugin/mcp_config.json").mcpServers).toEqual({ flareplan: command });
+    expect(json("plugin/.mcp.json").mcpServers).toEqual({
+      flareplan: { command: "sh", args: ["${CLAUDE_PLUGIN_ROOT}/scripts/start-mcp"] },
+    });
   });
 });

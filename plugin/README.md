@@ -6,6 +6,28 @@ enables public research by default. It can read a single project when explicitly
 `--advice-repo`. Neither mode can call an account API or run the project's code.
 [Installation for each client](https://github.com/ojungo69/flareplan/blob/main/docs/mcp-clients.md)
 
+## Add to your agent
+
+Choose one command for macOS or Linux. The plugin fetches its verified server and private Node.js
+runtime on first use. No separate npm, Bun or Node.js setup is needed. Review
+[the source](https://github.com/ojungo69/flareplan/tree/v0.8.0/plugin) before granting trust.
+The Grok command includes that approval.
+
+| Client | Install from GitHub |
+| --- | --- |
+| Codex | `codex plugin marketplace add ojungo69/flareplan@v0.8.0 && codex plugin add flareplan@flareplan` |
+| Claude Code | `claude plugin install flareplan --marketplace 'https://github.com/ojungo69/flareplan.git#v0.8.0'` |
+| Grok Build | `grok plugin install 'ojungo69/flareplan@v0.8.0#plugin' --trust` |
+| Antigravity CLI | `agy plugin install https://github.com/ojungo69/flareplan/tree/v0.8.0/plugin` |
+
+Open a new session and ask FlarePlan to [compare services](#research-a-cloudflare-choice).
+[First launch, cache and upgrades](https://github.com/ojungo69/flareplan/blob/v0.8.0/docs/mcp-clients.md#add-the-plugin)
+
+The following local installation paths are optional. Use them for a chosen runtime, read-only
+project advice or Claude hooks. If you have FlarePlan already,
+[switch installations](https://github.com/ojungo69/flareplan/blob/v0.8.0/docs/mcp-clients.md#switch-installations)
+before registering another copy under the same name.
+
 ## Install from a release
 
 Use a [verified release archive](https://github.com/ojungo69/flareplan/blob/main/docs/mcp-clients.md#install-a-release-archive)
@@ -35,8 +57,7 @@ Register the generated copy with one of the following clients. Start a fresh ses
 | Antigravity | `agy plugin install "$PLUGIN_PACKAGE/plugin"` |
 
 The Grok command trusts the chosen directory. Keep the checkout and Node available at the original paths.
-The local copy has machine-specific settings. Keep it private. If you use a Git marketplace directly,
-the client needs to find `flareplan-mcp` on its own search path. The generated copy omits optional hooks.
+The local copy has machine-specific settings. Keep it private. The default copy omits optional hooks.
 
 ## Research a Cloudflare choice
 
@@ -67,17 +88,22 @@ register a server for a specific project, see the [MCP client guide](https://git
 
 ## Optional Claude Code hooks
 
-In the FlarePlan checkout, run `export FLAREPLAN_PLUGIN_DIR="$PWD/plugin"`. Then move to the trusted Worker
-project in the same terminal and run the following command. Loading the
-plugin directly from a FlarePlan checkout with dependencies installed, or from its installed npm package,
-puts the CLI and hook code beside the plugin. A detached Git marketplace copy supports the skill and MCP
-tools. The hooks in a detached copy exit quietly because their runtime is outside that copy.
+A normal marketplace install does not register project hooks. From a trusted checkout with
+dependencies installed, generate a new local copy that points to that installation. For a
+package install, use the `flareplan-plugin` command with the same arguments. Set the path to
+a new directory and keep the generated files private.
 
 ```sh
-claude --plugin-dir "$FLAREPLAN_PLUGIN_DIR"
+export PATH="$PWD/plugin/scripts:$PATH"
+PLUGIN_PACKAGE="$PWD/.local-plugins-hooks"
+node plugin/prepare.mjs "$PLUGIN_PACKAGE" --claude-hooks
 ```
 
-Only Claude Code registers the two commands in `hooks/claude.json`.
+Register this copy in Claude Code instead of the default plugin. For a single session, move to
+your project in the same terminal and run `claude --plugin-dir "$PLUGIN_PACKAGE/plugin"`.
+You can combine `--advice-repo /absolute/path/to/project` with `--claude-hooks` in that order.
+
+Only the prepared Claude Code plugin registers the two commands in `hooks/claude.json`.
 
 - **SessionStart** gives Claude the counts and up to five IDs and template names for open FlarePlan items.
 - **PostToolUse** runs after Edit and Write. If the file is a recorded decision input, it names the decision

@@ -8,21 +8,39 @@ const runtime = process.versions.bun ? "bun" : "node";
 const read = (file) => readFileSync(join(root, file), "utf8");
 const json = (value) => JSON.stringify(value, null, 2) + "\n";
 
-function bundle(repo) {
+function bundle(repo, withHooks) {
   const server = ["src/mcp.ts", "dist/mcp.js"].map((file) => join(root, file))
     .find((file) => statSync(file, { throwIfNoEntry: false })?.isFile());
   if (!server) throw new Error("Missing the FlarePlan server entry point.");
   createRequire(import.meta.url).resolve("@modelcontextprotocol/server/stdio");
 
   const files = new Map();
+  const icon = "plugin/assets/logo.png";
+  files.set(icon, readFileSync(join(root, icon)));
   for (const file of [
     ".agents/plugins/marketplace.json", ".claude-plugin/marketplace.json",
     "plugin/plugin.json", "plugin/.antigravity-plugin/plugin.json", "plugin/skills/flareplan/SKILL.md",
+    "plugin/skills/flareplan/references/project.md",
   ]) files.set(file, read(file));
 
   const claude = "plugin/.claude-plugin/plugin.json";
   const manifest = JSON.parse(read(claude));
-  delete manifest.hooks;
+  // Local copies already have a server and runtime.
+  const downloads = new Set(["github.com", "release-assets.githubusercontent.com", "nodejs.org"]);
+  manifest.network.hosts = manifest.network.hosts.filter(host => !downloads.has(host));
+  if (withHooks) {
+    const file = "plugin/hooks/claude.json";
+    const hooks = JSON.parse(read(file));
+    const entry = join(dirname(server), "hooks", server.endsWith(".ts") ? "run.ts" : "run.js");
+    if (!statSync(entry).isFile()) throw new Error("Missing the Claude hook entry point.");
+    for (const hook of Object.values(hooks.hooks).flat().flatMap(group => group.hooks)) {
+      // A moved runtime must stay silent. Paths are separate arguments, never shell text.
+      hook.command = "/bin/sh";
+      hook.args = ["-c", '"$1" "$2" 2>/dev/null || :', "flareplan-hook", process.execPath, entry];
+    }
+    manifest.hooks = "./hooks/claude.json";
+    files.set(file, json(hooks));
+  }
   files.set(claude, json(manifest));
 
   for (const file of ["plugin/.mcp.json", "plugin/mcp.json", "plugin/mcp_config.json"]) {
@@ -40,8 +58,10 @@ function bundle(repo) {
   return files;
 }
 
-const usage = "Usage: flareplan-plugin <new-directory> [--advice-repo PATH]";
+const usage = "Usage: flareplan-plugin <new-directory> [--advice-repo PATH] [--claude-hooks]";
 const args = process.argv.slice(2);
+const withHooks = args.length > 1 && args.at(-1) === "--claude-hooks";
+if (withHooks) args.pop();
 const destination = args[0];
 const scoped = args.length === 3 && args[1] === "--advice-repo" && args[2] && !args[2].startsWith("-");
 if (args.length === 1 && destination === "--help") {
@@ -55,7 +75,7 @@ if (args.length === 1 && destination === "--help") {
     const repo = scoped ? realpathSync(args[2]) : undefined;
     if (repo && !statSync(repo).isDirectory()) throw new Error(advice);
     advice = "Use a complete FlarePlan runtime with its dependencies installed.";
-    const files = bundle(repo);
+    const files = bundle(repo, withHooks);
     advice = "Choose a new directory in an existing writable parent.";
     const output = join(realpathSync(dirname(destination)), basename(destination));
     mkdirSync(output, { mode: 0o700 });

@@ -1,4 +1,4 @@
-# FlarePlan
+# <img src="plugin/assets/logo.svg" width="40" height="40" align="absmiddle" alt=""> FlarePlan
 
 [English](README.md) · [日本語](README.ja.md) · [Releases](https://github.com/ojungo69/flareplan/releases) · [Apache 2.0](LICENSE)
 
@@ -20,13 +20,52 @@ FlarePlan is an independent open-source project.
 | Search the handbook | Compare [AI Search](https://developers.cloudflare.com/ai-search/) for the private collection. Check authorization and which documents it can index. |
 | Make the decision | Keep these jobs separate. The combined design still has an unresolved launch constraint. A gateway alone cannot supply search results. |
 
-## Try it
+## Add the plugin
+
+Choose **one** command for your agent on macOS or Linux. You don't need to set up Node.js, npm, Bun,
+a Cloudflare account or a separate MCP server. Review the [plugin source](https://github.com/ojungo69/flareplan/tree/v0.8.0/plugin)
+before trusting it. The Grok command grants trust.
+
+**Codex**
+
+```sh
+codex plugin marketplace add ojungo69/flareplan@v0.8.0 && codex plugin add flareplan@flareplan
+```
+
+**Claude Code**
+
+```sh
+claude plugin install flareplan --marketplace 'https://github.com/ojungo69/flareplan.git#v0.8.0'
+```
+
+**Grok Build**
+
+```sh
+grok plugin install 'ojungo69/flareplan@v0.8.0#plugin' --trust
+```
+
+**Antigravity CLI**
+
+```sh
+agy plugin install https://github.com/ojungo69/flareplan/tree/v0.8.0/plugin
+```
+
+Already installed? [Switch versions or select a local copy](docs/mcp-clients.md#switch-installations).
+Start a fresh session and ask your agent to **use FlarePlan** for the example above. Tell it which
+products you already run and which plans you know. It can search new announcements immediately.
+
+The first launch downloads the local server and a private Node.js runtime (about 57–62 MB combined)
+from GitHub and nodejs.org. The plugin verifies both against pinned SHA-256 digests and reuses them
+across clients. It has no project directory or account access. [Supported systems, cache and updates](docs/mcp-clients.md#add-the-plugin)
+
+<details>
+<summary><strong>Run the same example from the terminal</strong></summary>
 
 Run the example with pnpm and Node.js 22.18 or later. This downloads a pinned GitHub release.
 The comparison uses its bundled evidence. It needs no Cloudflare login, project files or API key.
 
 ```sh
-asset="https://github.com/ojungo69/flareplan/releases/download/v0.7.0/flareplan-0.7.0.tgz"
+asset="https://github.com/ojungo69/flareplan/releases/download/v0.8.0/flareplan-0.8.0.tgz"
 pnpm dlx --package="$asset" flareplan recommend \
   --query "Search the public web and retrieve answers from our private knowledge base." \
   --roles "live web search,managed retrieval" --current ai-gateway \
@@ -39,7 +78,7 @@ pnpm dlx --package="$asset" flareplan recommend \
 **Bun** can run the package without Node.js.
 
 ```sh
-asset="https://github.com/ojungo69/flareplan/releases/download/v0.7.0/flareplan-0.7.0.tgz"
+asset="https://github.com/ojungo69/flareplan/releases/download/v0.8.0/flareplan-0.8.0.tgz"
 bunx --bun --ignore-scripts --package "$asset" flareplan recommend \
   --query "Search the public web and retrieve answers from our private knowledge base." \
   --roles "live web search,managed retrieval" --current ai-gateway \
@@ -49,7 +88,7 @@ bunx --bun --ignore-scripts --package "$asset" flareplan recommend \
 **Yarn 4**
 
 ```sh
-asset="https://github.com/ojungo69/flareplan/releases/download/v0.7.0/flareplan-0.7.0.tgz"
+asset="https://github.com/ojungo69/flareplan/releases/download/v0.8.0/flareplan-0.8.0.tgz"
 YARN_ENABLE_SCRIPTS=false yarn dlx -p "flareplan@$asset" flareplan recommend \
   --query "Search the public web and retrieve answers from our private knowledge base." \
   --roles "live web search,managed retrieval" --current ai-gateway \
@@ -59,7 +98,7 @@ YARN_ENABLE_SCRIPTS=false yarn dlx -p "flareplan@$asset" flareplan recommend \
 **npm** works with the downloaded archive. In an empty folder, [download and verify the release](docs/mcp-clients.md#install-a-release-archive), then run the following commands.
 
 ```sh
-npm install --ignore-scripts --prefix . ./flareplan-0.7.0.tgz
+npm install --ignore-scripts --prefix . ./flareplan-0.8.0.tgz
 ./node_modules/.bin/flareplan recommend \
   --query "Search the public web and retrieve answers from our private knowledge base." \
   --roles "live web search,managed retrieval" --current ai-gateway \
@@ -72,9 +111,11 @@ npm install --ignore-scripts --prefix . ./flareplan-0.7.0.tgz
 allows the example to exit successfully. Replace `--offline` with `--archive` for a fresh search of
 official sources. Add `--json` for citations, trade-offs and the questions behind each option.
 
-## Install
+</details>
 
-For a lasting plugin, keep the runtime in one place. The [release archive guide](docs/mcp-clients.md#install-a-release-archive)
+## Optional project access and CLI
+
+To let FlarePlan read a specific project, use a separate, pinned installation. The [release archive guide](docs/mcp-clients.md#install-a-release-archive)
 covers npm, pnpm, Bun and Yarn. `flareplan-plugin` prepares a private copy for your client. The
 [manual MCP guide](docs/mcp-clients.md#manual-mcp-registration) covers other stdio clients.
 
@@ -84,7 +125,7 @@ covers npm, pnpm, Bun and Yarn. `flareplan-plugin` prepares a private copy for y
 Use Node.js 22.18+ and pnpm 12.28.0.
 
 ```sh
-git clone --depth 1 --branch v0.7.0 https://github.com/ojungo69/flareplan.git
+git clone --depth 1 --branch v0.8.0 https://github.com/ojungo69/flareplan.git
 cd flareplan
 pnpm install --frozen-lockfile
 PLUGIN_PACKAGE="$PWD/.local-plugins"
@@ -102,8 +143,6 @@ node plugin/prepare.mjs "$PLUGIN_PACKAGE" --advice-repo /absolute/path/to/projec
 
 This mode exposes the same three tools. It cannot edit the project, run its code or open an account. The generated copy stores the chosen path locally. Keep it private.
 
-</details>
-
 In the same terminal, register the copy named by `PLUGIN_PACKAGE` with your client. Then open a fresh session.
 
 | Client | Register the native plugin |
@@ -114,6 +153,8 @@ In the same terminal, register the copy named by `PLUGIN_PACKAGE` with your clie
 | Antigravity CLI | `agy plugin install "$PLUGIN_PACKAGE/plugin"` |
 
 The Grok command trusts the generated directory. Keep the runtime where it is. The prepared files contain local paths. Keep them private. [Client setup, upgrades and optional hooks](docs/mcp-clients.md)
+
+</details>
 
 ## Find a service
 
@@ -382,7 +423,7 @@ shortened to one of its six results and one of its four Actions:
 
 ```json
 {
-  "flareplan": "0.7.0",
+  "flareplan": "0.8.0",
   "schema_version": 1,
   "command": "check",
   "ok": true,

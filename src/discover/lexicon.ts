@@ -1,4 +1,4 @@
-import { readFileSync } from "node:fs";
+import { catalogFile } from "../core/catalog-file.ts";
 import * as z from "zod";
 
 // Packaged lexicon (catalog/lexicon.json): Japanese and English keywords per capability id. A match is a guess
@@ -8,7 +8,7 @@ export type Lexicon = z.infer<typeof Lexicon>;
 
 let cache: Lexicon | undefined;
 export function loadLexicon(): Lexicon {
-  cache ??= Lexicon.parse(JSON.parse(readFileSync(new URL("../../catalog/lexicon.json", import.meta.url), "utf8")));
+  cache ??= Lexicon.parse(catalogFile("lexicon.json"));
   return cache;
 }
 

@@ -1,6 +1,6 @@
 {
   "name": "flareplan",
-  "version": "0.7.0",
+  "version": "0.8.0",
   "description": "Choose and combine Cloudflare services for your project and plan, check recent releases and revisit decisions",
   "keywords": [
     "cloudflare",

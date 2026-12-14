@@ -1,4 +1,4 @@
-import { readFileSync } from "node:fs";
+import { catalogFile } from "../core/catalog-file.ts";
 import * as z from "zod";
 import { MetricId } from "../core/schema/inputs.ts";
 
@@ -32,6 +32,6 @@ export type PriceTable = z.infer<typeof PriceTable>;
 let cache: PriceTable | undefined;
 /** Read once: the packaged table does not change while the tool runs. */
 export function loadPrices(): PriceTable {
-  cache ??= PriceTable.parse(JSON.parse(readFileSync(new URL("../../catalog/prices.json", import.meta.url), "utf8")));
+  cache ??= PriceTable.parse(catalogFile("prices.json"));
   return cache;
 }

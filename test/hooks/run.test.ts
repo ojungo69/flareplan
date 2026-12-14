@@ -291,9 +291,9 @@ describe("the launcher plugin/scripts/flareplan-hook", () => {
 });
 
 describe("the Claude-only hooks manifest", () => {
-  it("is loaded explicitly by Claude Code and stays out of other hosts' default hook location", async () => {
+  it("never registers hooks on a normal marketplace install, in Claude Code or in another host", async () => {
     const manifest = JSON.parse(await readFile(new URL("../../plugin/.claude-plugin/plugin.json", import.meta.url), "utf8"));
-    expect(manifest.hooks).toBe("./hooks/claude.json");
+    expect(manifest.hooks).toBeUndefined();
     await expect(stat(new URL("../../plugin/hooks/hooks.json", import.meta.url))).rejects.toMatchObject({ code: "ENOENT" });
   });
   it("registers SessionStart and PostToolUse (Edit|Write) command hooks that run the launcher by absolute path, within 10 s", async () => {
