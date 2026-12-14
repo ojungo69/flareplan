@@ -23,7 +23,10 @@ const fixture = [
   '    case "$1" in',
   '      --continue-at) shift; resume=$1 ;;',
   '      --output) shift; target=$1 ;;',
-  '      https://github.com/ojungo69/flareplan/releases/download/v1.2.3/flareplan-1.2.3.mjs) cp "$HOME/server" "$target" ;;',
+  '      https://github.com/ojungo69/flareplan/releases/download/v1.2.3/flareplan-1.2.3.mjs)',
+  '        [ -z "${NO_GITHUB:-}" ] || return 1',
+  '        cp "$HOME/server" "$target"',
+  '        if [ "${NETWORK:-}" = delayed ]; then ln "$target" "$HOME/server-writer"; fi ;;',
   '      https://nodejs.org/dist/v1.2.3/node-v1.2.3-darwin-arm64.tar.gz)',
   '        case "${NETWORK:-}" in',
   '          timeout) head -c 30 "$HOME/archive" > "$target"; return 28 ;;',
@@ -84,8 +87,18 @@ it("uses an interrupted runtime download on the next connection and only execute
 
 it("keeps the retry independent when a timed-out client is still writing to its old file", () => {
   expect(run({ NETWORK: "delayed" }).status).toBe(1);
-  expect(run({ NETWORK: "resume" })).toMatchObject({ status: 0, stdout: "verified" });
+  writeFileSync(join(home, "server-writer"), "late");
+  expect(readFileSync(join(cache, server), "utf8")).toBe("verified");
+  expect(run({ NETWORK: "resume", NO_GITHUB: "1" })).toMatchObject({ status: 0, stdout: "verified" });
   expect(statSync(join(home, "writer")).size).toBe(34);
+});
+
+it("keeps only verified server bytes when a parallel runtime transfer times out", () => {
+  writeFileSync(app, "incomplete");
+  expect(run({ NETWORK: "timeout" })).toMatchObject({ status: 1, stdout: "" });
+  expect(existsSync(join(cache, server))).toBe(false);
+  writeFileSync(app, "verified");
+  expect(run({ NETWORK: "resume" })).toMatchObject({ status: 0, stdout: "verified" });
 });
 
 it("discards an unusable range so a later connection can start cleanly", () => {

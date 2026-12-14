@@ -148,7 +148,8 @@ FlarePlan ships through GitHub. The repository stays public. The `private` field
 prevents the development manifest from being published as a package.
 
 1. Update the version in `src/core/output.ts`, `package.json` and the native manifests listed in
-   `test/version.test.ts`. Update both READMEs, the plugin and client guides, the dated changelog
+   `test/version.test.ts`. In `.omp-plugin/marketplace.json`, change both the plugin version and
+   the source tag. Keep the source path at `plugin`. Update both READMEs, the plugin and client guides, the dated changelog
    section and its comparison links. Keep the real output in both READMEs in sync with
    `test/readme-example.test.ts`.
 2. After a frozen install, run `node scripts/build-plugin.mjs /path/to/new-file.mjs` with a fresh
@@ -171,4 +172,5 @@ prevents the development manifest from being published as a package.
    Create a GitHub release from the matching changelog section and attach those two files unchanged.
    Verify the [public download](docs/mcp-clients.md#standalone-mcp-server) and install the tagged
    plugins in fresh profiles without any user-managed JavaScript runtime on PATH. Exercise the
-   public tools and confirm a project request is denied.
+   public tools and confirm a project request is denied. In the [OMP CLI](docs/mcp-clients.md#oh-my-pi-omp),
+   check both the tagged install and a prepared local copy. The latter must keep its local server path.

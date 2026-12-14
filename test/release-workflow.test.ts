@@ -21,6 +21,9 @@ describe("the GitHub plugin distribution", () => {
     expect(jobs.gates).toBeDefined();
     const commands = [JSON.stringify(jobs), read("scripts/pack-smoke.sh"), read("scripts/mcp-pack-smoke.mjs")].join("\n");
     expect(commands).not.toMatch(/\b(?:bun|bunx|npx|npm|yarn)\b/i);
+    const checks = read("scripts/pack-smoke.sh");
+    expect(checks).toContain(".omp-plugin/marketplace.json");
+    expect(checks.split("\n").find(line => line.includes("ls-files --others"))).toContain(".omp-plugin");
   });
 
   it("checks the tag, main ancestry and matching main CI before running project code", () => {

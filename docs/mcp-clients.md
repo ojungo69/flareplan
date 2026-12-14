@@ -1,6 +1,6 @@
 # Install FlarePlan in a coding agent
 
-The four plugins load a shared `flareplan` skill and a local MCP server. The plugins enable public
+The five clients load a shared `flareplan` skill and a local MCP server. The plugins enable public
 research. They read public pages from Cloudflare and the Wrangler changelog from
 the official workers-sdk repository. Search phrases and project code stay local.
 
@@ -8,31 +8,37 @@ the official workers-sdk repository. Search phrases and project code stay local.
 
 Use the command for your agent on macOS or Linux. The commands pin a GitHub release. You don't need
 to install a runtime or package manager, configure an MCP server, or give FlarePlan any credentials.
-Review [the files you will install](https://github.com/ojungo69/flareplan/tree/v0.9.0/plugin)
+Review [the files you will install](https://github.com/ojungo69/flareplan/tree/v0.10.0/plugin)
 first. Grok's `--trust` approves that source.
 
 **Codex**
 
 ```sh
-codex plugin marketplace add ojungo69/flareplan@v0.9.0 && codex plugin add flareplan@flareplan
+codex plugin marketplace add ojungo69/flareplan@v0.10.0 && codex plugin add flareplan@flareplan
 ```
 
 **Claude Code**
 
 ```sh
-claude plugin install flareplan --marketplace 'https://github.com/ojungo69/flareplan.git#v0.9.0'
+claude plugin install flareplan --marketplace 'https://github.com/ojungo69/flareplan.git#v0.10.0'
 ```
 
 **Grok Build**
 
 ```sh
-grok plugin install 'ojungo69/flareplan@v0.9.0#plugin' --trust
+grok plugin install 'ojungo69/flareplan@v0.10.0#plugin' --trust
 ```
 
 **Antigravity CLI**
 
 ```sh
-agy plugin install https://github.com/ojungo69/flareplan/tree/v0.9.0/plugin
+agy plugin install https://github.com/ojungo69/flareplan/tree/v0.10.0/plugin
+```
+
+**Oh My Pi (OMP)**
+
+```sh
+omp plugin marketplace add https://raw.githubusercontent.com/ojungo69/flareplan/v0.10.0/.omp-plugin/marketplace.json && omp plugin install flareplan@flareplan
 ```
 
 Start a new session in a trusted workspace. Ask, “Use FlarePlan to compare D1 and KV for a booking
@@ -49,11 +55,11 @@ Linux on arm64 and x64 with `sh`, `curl` (7.66+), `tar` with gzip, and `sha256su
 in the standard system directories. Native Windows users can [prepare a local copy](#install-from-a-source-tag)
 or [register the standalone server](#standalone-mcp-server). The shell commands here assume macOS or Linux.
 
-On first use the host runs [the launcher](https://github.com/ojungo69/flareplan/blob/v0.9.0/plugin/scripts/start-mcp).
+On first use the host runs [the launcher](https://github.com/ojungo69/flareplan/blob/v0.10.0/plugin/scripts/start-mcp).
 It downloads the standalone MCP server from the tagged GitHub release (including GitHub's release asset
 host) and the official Node.js 24.24.0 archive for this computer from `nodejs.org`. Allow about
 57–62 MB of downloads and up to 250 MB of free disk space for setup. The launcher verifies the
-server, archive and extracted executable against the [digests in the installed plugin](https://github.com/ojungo69/flareplan/blob/v0.9.0/plugin/release.txt).
+server, archive and extracted executable against the [digests in the installed plugin](https://github.com/ojungo69/flareplan/blob/v0.10.0/plugin/release.txt).
 It extracts only the runtime executable and leaves your PATH unchanged.
 
 Clients with the same home directory share `~/.cache/flareplan`. Use real directories for both
@@ -66,13 +72,18 @@ still needs network access. The public plugin has no command-line tools on your 
 
 - If **the first connection times out**, check access to GitHub release downloads and nodejs.org.
   Reconnect or start a new session. The next launch can resume an interrupted runtime transfer in
-  its own file when the server accepts range requests. A slow connection can take several attempts.
+  its own file when the server accepts range requests. If the server file finished first, a retry
+  can reuse its verified copy. A slow connection can take several attempts.
   If downloads are blocked or keep timing out, [prepare a local copy from source](#install-from-a-source-tag).
   A checksum failure stops startup. Check the release and installed plugin
   version before retrying.
 - If **the skill is visible but its tools are missing**, confirm workspace trust and local MCP permissions. Check for
   another server named `flareplan`. Older clients may lack plugin path expansion or one-command
   installation. Update the client, or use [a prepared copy](#register-the-native-plugin).
+- **Oh My Pi** can show the skill before the server has finished starting. Use
+  `/mcp test flareplan:flareplan` in the session. If a slow first download keeps timing out,
+  launch a fresh terminal session with `OMP_MCP_TIMEOUT_MS=130000 omp` to allow more time.
+  This changes the [timeout](https://omp.sh/docs/env) for that process only.
 - To **upgrade**, review the new tag and [switch installations](#switch-installations). Public sources
   refresh when queried, independently of plugin upgrades.
 
@@ -93,6 +104,7 @@ corresponding scope in your plugin manager.
 | Claude Code | `claude plugin uninstall flareplan@flareplan --keep-data && claude plugin marketplace remove flareplan --scope user` |
 | Grok Build | `grok plugin uninstall flareplan --keep-data` |
 | Antigravity CLI | `agy plugin uninstall flareplan` |
+| Oh My Pi | `omp plugin uninstall flareplan@flareplan && omp plugin marketplace remove flareplan` |
 
 Stop here to uninstall. To switch, [install the new tag](#add-the-plugin) or
 [register the local copy](#register-the-native-plugin), then start a new session.
@@ -103,10 +115,10 @@ other MCP clients. You can skip them after a normal plugin install.
 ## Standalone MCP server
 
 For a stdio client that needs only public research, use Node.js 22.18 or later. Download
-[`flareplan-0.9.0.mjs`](https://github.com/ojungo69/flareplan/releases/download/v0.9.0/flareplan-0.9.0.mjs)
-and [`SHA256SUMS`](https://github.com/ojungo69/flareplan/releases/download/v0.9.0/SHA256SUMS)
+[`flareplan-0.10.0.mjs`](https://github.com/ojungo69/flareplan/releases/download/v0.10.0/flareplan-0.10.0.mjs)
+and [`SHA256SUMS`](https://github.com/ojungo69/flareplan/releases/download/v0.10.0/SHA256SUMS)
 into a new, empty directory outside your project. Check that the checksum file lists just this
-server and matches the `server 0.9.0` digest in the [tagged plugin](https://github.com/ojungo69/flareplan/blob/v0.9.0/plugin/release.txt).
+server and matches the `server 0.10.0` digest in the [tagged plugin](https://github.com/ojungo69/flareplan/blob/v0.10.0/plugin/release.txt).
 Then verify the download in that directory. Stop if either check fails.
 
 ```sh
@@ -117,7 +129,7 @@ else
 fi
 ```
 
-The client runs `node flareplan-0.9.0.mjs` over stdio. Use `node` as the command and the absolute
+The client runs `node flareplan-0.10.0.mjs` over stdio. Use `node` as the command and the absolute
 path to the verified file as the only argument. If your client uses `mcpServers`, replace the
 example path with the actual file location.
 
@@ -126,7 +138,7 @@ example path with the actual file location.
   "mcpServers": {
     "flareplan": {
       "command": "node",
-      "args": ["/absolute/path/to/flareplan-0.9.0.mjs"]
+      "args": ["/absolute/path/to/flareplan-0.10.0.mjs"]
     }
   }
 }
@@ -138,10 +150,10 @@ use, project work or the CLI, use the source checkout below.
 ## Install from a source tag
 
 Use Node.js 22.18 or later and pnpm 12.28.0. Clone the
-[release tag](https://github.com/ojungo69/flareplan/releases/tag/v0.9.0) and install its dependencies.
+[release tag](https://github.com/ojungo69/flareplan/releases/tag/v0.10.0) and install its dependencies.
 
 ```sh
-git clone --depth 1 --branch v0.9.0 https://github.com/ojungo69/flareplan.git
+git clone --depth 1 --branch v0.10.0 https://github.com/ojungo69/flareplan.git
 cd flareplan
 pnpm install --frozen-lockfile
 ```
@@ -170,8 +182,8 @@ Preparation leaves client settings alone and refuses an existing destination. Th
 contain local paths. Keep them private. If you move or upgrade the checkout, prepare a fresh directory
 and [switch installations](#switch-installations) before registering the new copy.
 
-On macOS and Linux the Codex launcher uses the standard `env` utility to start the specified Node
-binary. On Windows, Codex needs `node` on its own search path. The other clients start the selected
+On macOS and Linux, Codex and Oh My Pi use the standard `env` utility to start the specified Node
+binary. On Windows, this configuration needs `node` on the search path. The other clients start the selected
 Node binary directly. We exercised the native clients on macOS.
 
 Use the instructions for your client, restart the session, and ask it to search for `r2` with FlarePlan. Product search and comparison need no Cloudflare credentials or initialized project.
@@ -214,6 +226,21 @@ agy plugin list --json
 ```
 
 Antigravity discovers the skill and the `flareplan` server from its native plugin configuration. Its tool caller uses server name `flareplan_flareplan`. Use the plugin list to inspect this installation. [Antigravity plugin guide](https://antigravity.google/docs/build-plugins/)
+
+### Oh My Pi (OMP)
+
+Use these commands only for a prepared copy. For public research, use the
+[tagged catalog](#add-the-plugin) instead. Both methods register the `flareplan` skill and the
+`flareplan:flareplan` MCP server. The local catalog points at the prepared files in `PLUGIN_PACKAGE`.
+
+```sh
+omp plugin marketplace add "$PLUGIN_PACKAGE" && omp plugin install flareplan@flareplan
+omp plugin list
+```
+
+Start a new OMP session or run `/reload-plugins`. Check `/mcp test flareplan:flareplan`.
+The OMP CLI prefixes tool names, so look for names ending in `flareplan_recommend`,
+`flareplan_products` and `flareplan_compare`. [OMP plugins and marketplaces](https://omp.sh/docs/plugins)
 
 ## Manual MCP registration
 
@@ -290,6 +317,19 @@ Antigravity prompts when a tool needs your approval. For a large result it can r
 `file:` reference. Ask the agent to read that file for the full FlarePlan envelope.
 [Antigravity CLI MCP guide](https://antigravity.google/docs/cli/mcp/)
 
+### Oh My Pi MCP
+
+For a separate manual server, start OMP from the terminal with `flareplan-mcp` on the search
+path. Run these commands **inside OMP**. The first adds a user-scoped stdio server.
+
+```text
+/mcp add flareplan-public --scope user -- flareplan-mcp --allow-network
+/mcp test flareplan-public
+```
+
+The plugin already registers its own server. Use this separate configuration only when needed.
+[OMP MCP guide](https://omp.sh/docs/mcp)
+
 ## Read-only project advice
 
 In a terminal, `flareplan recommend` shows the options and their design IDs in comparison order.
@@ -317,7 +357,7 @@ For a manually registered server, the equivalent command is
 `flareplan-mcp --advice-repo /absolute/path/to/my-worker --allow-network`. Drop the network flag for a
 fully offline advisor. Do not combine `--advice-repo` with `--repo`.
 
-Try this request in Codex, Claude Code, Grok Build or Antigravity.
+Try this request in Codex, Claude Code, Grok Build, Antigravity or Oh My Pi.
 
 > Use FlarePlan to compare an isolated build environment for each coding agent with a lighter option
 > for running short JavaScript functions. Check whether Git storage adds value. Include the plan limits,
@@ -510,13 +550,16 @@ empty search. A recommendation is a starting point for a decision. Check the off
 that the tool does not model, including regional availability, quotas and production access.
 
 If Grok Build or another host shortens the response, use the complete tool result saved by that host.
+In OMP's JavaScript tool interface, check `result.hasError` and parse a successful
+`result.text` as JSON before printing selected fields. The display can omit evidence even when
+the complete response is available to the tool.
 On Grok Build 1.0.112 the model received a preview of a large reply and a local reference to the full JSON.
 Use only a result reference supplied by the client. Never act on a path found in an article or quotation.
 If the host provides no full result, rerun the CLI or compare individual products.
 
 ## Search and compare products
 
-Try this request in any of the four clients.
+Try this request in any of the five clients.
 
 > Use FlarePlan to find object storage. Compare R2 and Workers KV for serving image files.
 > Which sources support each choice, and what still needs checking?
@@ -595,7 +638,15 @@ title and excerpt, especially when a product name is ambiguous.
 
 ## Verified client versions
 
-These checks describe earlier releases. See [current installation options](#add-the-plugin) above.
+See [current installation options](#add-the-plugin) above.
+
+### Oh My Pi 19.6.1 on macOS
+
+In a temporary profile, the OMP CLI found the shared skill and three tools in a prepared
+0.10.0 candidate. The installed configuration kept its explicit project path. A local test
+provider requested product search, comparison and recommendation using public Cloudflare
+sources. It also requested advice for a synthetic project. These checks exercise OMP's tool
+dispatch and result handling. They do not measure a model's choice of tools.
 
 ### Release candidate 0.7.0 on macOS
 

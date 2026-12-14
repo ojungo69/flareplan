@@ -43,6 +43,13 @@ async function run(args: string[], pages: Record<string, string> = {}, slow?: st
 }
 const query = (text: string) => ["--offline", "--query", text];
 
+it.each(["Bulk Redirects", "一括リダイレクト"])("surfaces Rules for %s without certifying access or prescribing a design", async text => {
+  const { result, requests } = await run(query(text));
+  expect(result.products[0]).toMatchObject({ slug: "rules", access: { state: "unverified" }, claims: [] });
+  expect(result.options).toEqual([]);
+  expect(requests).toEqual([]);
+});
+
 const orbitRoot = "https://developers.cloudflare.com/orbit/";
 const directory = "https://developers.cloudflare.com/directory/";
 const afterLaunch = {
@@ -67,6 +74,28 @@ it.each([false, true])("pursues a product linked only by its Blog announcement, 
   expect(requests.filter(url => url === orbitRoot)).toHaveLength(1);
   expect([raw, ...requests].join(" ")).not.toContain("requestedlocally");
   expect(JSON.stringify(env.actions)).not.toContain("Orbit Vault");
+});
+
+it("still follows the visible product link when a Blog summary repeats the requested job", async () => {
+  const blog = afterLaunch[BLOG].replace("<content:", "<description>A way to archive waveforms.</description><content:")
+    .replace("Learn about ", "").replace(".</p><p>Archive waveforms", " can archive waveforms");
+  const { result, requests } = await run(["--query", "Archive waveforms"], { ...afterLaunch, [BLOG]: blog });
+  expect(result.emerging).toMatchObject({
+    leads: [{ matched_in: "body", product_links: [{ product: "orbit", in_passage: true }] }],
+    investigations: [{ product: "orbit", basis: "blog_link", documentation: "direct_match", fit: "not_assessed" }],
+  });
+  expect(requests.filter(url => url === orbitRoot)).toHaveLength(1);
+  expect(result.options).toEqual([]);
+});
+
+it("keeps a link in a separate paragraph out of the investigation when the summary already matches", async () => {
+  const blog = afterLaunch[BLOG].replace("<content:", "<description>A way to archive waveforms.</description><content:");
+  const { result, requests } = await run(["--query", "Archive waveforms"], { ...afterLaunch, [BLOG]: blog });
+  expect(result.emerging).toMatchObject({
+    leads: [{ matched_in: "excerpt", product_links: [{ product: "orbit", in_passage: false }] }],
+    investigations: [{ product: null, basis: "article_only", documentation: "unidentified" }],
+  });
+  expect(requests).not.toContain(orbitRoot);
 });
 
 it("compares a launch with one role while preserving the component needed for another", async () => {

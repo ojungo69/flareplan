@@ -1,7 +1,7 @@
 {
   "name": "flareplan",
   "icon": "./assets/logo.png",
-  "version": "0.9.0",
+  "version": "0.10.0",
   "description": "Compare Cloudflare services against project requirements using current evidence and track changes to the decision",
   "author": {
     "name": "The FlarePlan authors"

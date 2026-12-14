@@ -8,7 +8,7 @@
 the smallest useful change and a less familiar alternative. It checks your requirements and plan against
 official sources, including new announcements.
 
-Use it in **Codex, Claude Code, Grok Build or Antigravity**, as a local MCP server or from the terminal.
+Use it in **Codex, Claude Code, Grok Build, Antigravity or Oh My Pi (OMP)**, as a local MCP server or from the terminal.
 FlarePlan is an independent open-source project.
 
 > Our assistant needs today's public web results and our private handbook. We already use AI Gateway.
@@ -24,31 +24,37 @@ FlarePlan is an independent open-source project.
 
 On macOS or glibc-based Linux, choose **one** command for your agent. You'll need Git and an internet
 connection. No Node.js setup, Cloudflare login or separate MCP configuration is required.
-Review the [plugin source](https://github.com/ojungo69/flareplan/tree/v0.9.0/plugin) first. The Grok command grants trust.
+Review the [plugin source](https://github.com/ojungo69/flareplan/tree/v0.10.0/plugin) first. The Grok command grants trust.
 Already installed? [Switch versions or select a local copy](docs/mcp-clients.md#switch-installations).
 
 **Codex**
 
 ```sh
-codex plugin marketplace add ojungo69/flareplan@v0.9.0 && codex plugin add flareplan@flareplan
+codex plugin marketplace add ojungo69/flareplan@v0.10.0 && codex plugin add flareplan@flareplan
 ```
 
 **Claude Code**
 
 ```sh
-claude plugin install flareplan --marketplace 'https://github.com/ojungo69/flareplan.git#v0.9.0'
+claude plugin install flareplan --marketplace 'https://github.com/ojungo69/flareplan.git#v0.10.0'
 ```
 
 **Grok Build**
 
 ```sh
-grok plugin install 'ojungo69/flareplan@v0.9.0#plugin' --trust
+grok plugin install 'ojungo69/flareplan@v0.10.0#plugin' --trust
 ```
 
 **Antigravity CLI**
 
 ```sh
-agy plugin install https://github.com/ojungo69/flareplan/tree/v0.9.0/plugin
+agy plugin install https://github.com/ojungo69/flareplan/tree/v0.10.0/plugin
+```
+
+**Oh My Pi (OMP)**
+
+```sh
+omp plugin marketplace add https://raw.githubusercontent.com/ojungo69/flareplan/v0.10.0/.omp-plugin/marketplace.json && omp plugin install flareplan@flareplan
 ```
 
 Start a fresh session and ask your agent to **use FlarePlan** for the example above. Tell it which
@@ -61,7 +67,7 @@ across clients. It has no project directory or account access. [Supported system
 ## Optional project access and CLI
 
 For public research in another client, [register the standalone MCP server](docs/mcp-clients.md#standalone-mcp-server) with Node.js 22.18 or later.
-Verify `flareplan-0.9.0.mjs` against `SHA256SUMS` from the [GitHub release](https://github.com/ojungo69/flareplan/releases/tag/v0.9.0) first.
+Verify `flareplan-0.10.0.mjs` against `SHA256SUMS` from the [GitHub release](https://github.com/ojungo69/flareplan/releases/tag/v0.10.0) first.
 For the CLI or read-only access to one project, [use the source tag](docs/mcp-clients.md#install-from-a-source-tag).
 
 <details>
@@ -71,7 +77,7 @@ Use Node.js 22.18 or later and pnpm 12.28.0. The last command compares the bundl
 It needs no project files or API key.
 
 ```sh
-git clone --depth 1 --branch v0.9.0 https://github.com/ojungo69/flareplan.git
+git clone --depth 1 --branch v0.10.0 https://github.com/ojungo69/flareplan.git
 cd flareplan
 pnpm install --frozen-lockfile
 node src/cli.ts recommend \
@@ -119,6 +125,7 @@ In the same terminal, register the copy named by `PLUGIN_PACKAGE` with your clie
 | Claude Code | `claude plugin marketplace add "$PLUGIN_PACKAGE"` then `claude plugin install flareplan@flareplan` |
 | Grok Build | `grok plugin install "$PLUGIN_PACKAGE/plugin" --trust` |
 | Antigravity CLI | `agy plugin install "$PLUGIN_PACKAGE/plugin"` |
+| Oh My Pi | `omp plugin marketplace add "$PLUGIN_PACKAGE" && omp plugin install flareplan@flareplan` |
 
 The Grok command trusts the generated directory. Keep the checkout and Node.js in place. The prepared files contain local paths. Keep them private. [Client setup, upgrades and optional hooks](docs/mcp-clients.md)
 
@@ -141,6 +148,9 @@ An online run checks [developer docs](https://developers.cloudflare.com/director
 [Changelog](https://developers.cloudflare.com/changelog/) and [Wrangler releases](https://github.com/cloudflare/workers-sdk/blob/main/packages/wrangler/CHANGELOG.md).
 New entries are searchable before a release of FlarePlan. A matching announcement can prompt a new
 comparison. It cannot settle deployment readiness. Each search covers a limited window and reports gaps.
+
+Try **“What's new in K2?”** Short product names can lead to updates, even when you do not know
+the new feature's name. [See what changed for five update questions](docs/eval/product-coverage.md#short-product-names-in-update-requests).
 
 On 13 December 2026 (UTC), the audit found **217 listing IDs** across 149 documentation roots and 68 commercial listings. Of these, 213 yielded direct quotations and four yielded related material only. The packaged English and Japanese search terms cover all 217 IDs. The reviewed capability catalog covers **34 products and 52 capabilities**. Separate plan checks cover **33 products**. The audit confirmed 177 citations across 113 source pages, including 12 integration examples. You can register a quotation and approve a `project-*` capability for another product. [Coverage report](https://github.com/ojungo69/flareplan/blob/main/docs/eval/product-coverage.md) · [Live source checks](https://github.com/ojungo69/flareplan/actions/workflows/product-index.yml)
 
@@ -166,7 +176,11 @@ flareplan products search --query "control plane" --archive --json
 
 `--verify` checks the relevant catalog quotations against the current official pages, including documented limitations. Read each claim's conditions, `freshness` and `needs_review`. A verified quotation leaves project fit open. A product can still require an account-specific limit check or a test against your implementation.
 
-If a full request gives few useful results, try a short English description of the job. On [28 independent sample requests](docs/eval/product-coverage.md#shortlist-quality), a target product appeared in the first five results 20 times. A second search using a short English topic brought that to 24 across the two lists. This measures retrieval only.
+Try the original request and a short English description of the job. For example, `Bulk Redirects`
+points to [Rules](https://developers.cloudflare.com/rules/url-forwarding/), where you can check
+whether to use a list or a dynamic rule. On [28 public examples](docs/eval/product-coverage.md#shortlist-quality),
+the expected service appeared in the first five listings for 21 original requests. Searching both
+ways raised that to 25. We used one of these misses to improve search, so these are regression results.
 
 ### Compare a project and its plan
 
@@ -391,7 +405,7 @@ shortened to one of its six results and one of its four Actions:
 
 ```json
 {
-  "flareplan": "0.9.0",
+  "flareplan": "0.10.0",
   "schema_version": 1,
   "command": "check",
   "ok": true,

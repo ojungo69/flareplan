@@ -68,6 +68,8 @@ once, including cases with two acceptable products. A product family and a child
 | Independent requests, 89c1d03 | 28 | 3 | 5 | 6 |
 | Independent requests, v0.5.0 | 28 | 13 | 18 | 20 |
 | Short English topics for the same 28, v0.5.0 | 28 | 18 | 19 | 22 |
+| Same 28 after reviewing misses, v0.10.0 | 28 | 14 | 19 | 21 |
+| Short English topics after reviewing misses, v0.10.0 | 28 | 19 | 20 | 23 |
 
 Repeating this check on December 13 produced the same counts as v0.5.0 for all three inputs. This
 measures the listing search in isolation. [Option selection](service-selection.md) also checks which
@@ -81,10 +83,22 @@ requests. It covers 28 distinct targets, including 11 outside the development sa
 first five for 11 English and nine Japanese requests. The workloads differ by language.
 
 A separate agent saw just the 28 requests and wrote one short [English topic](../../evals/shortlist/topics.json)
-for each. A hit appeared in either list for 24 of 28. This can require inspecting ten entries. Four requests
+for each. Through v0.9.0 a hit appeared in either list for 24 of 28. This can require inspecting ten entries. Four requests
 still missed their exact targets in both searches, involving private interconnect, a WebRTC relay, shared
 secrets and bulk redirects. The relay search returned the more specific `realtime/turn` first. The target
 remained `realtime`, so it counted as a miss. See the [label sources](../../evals/shortlist/README.md).
+
+In v0.9.0, even the literal term `Bulk Redirects` returned no offline listings. The
+[Cloudflare guide](https://developers.cloudflare.com/rules/url-forwarding/) places Single Redirects
+and Bulk Redirects under Rules. Version 0.10.0 adds bilingual retrieval terms for that entry.
+For ambiguous phrases such as `URL forwarding`, the meaningful words must appear together in order.
+A match is an inferred lead. Check the rule type, source limits and availability for your project.
+
+We saw the missed site migration request before improving search. In the rerun, that request and
+its short English topic both ranked Rules first. The other 27 ranks for each input stayed the same.
+Searching both ways found a target in either top five for 25 of 28, or either top ten for 28 of 28.
+This can require inspecting up to 20 results. The original labels and prompts remain unchanged.
+These counts now track regressions on known questions. Measure generalization on a fresh sample.
 
 We compared the search modules from [v0.4.0](https://github.com/ojungo69/flareplan/tree/v0.4.0)
 and [89c1d03](https://github.com/ojungo69/flareplan/tree/89c1d03b06f64ce05945cc2e0c2138b3f2ff27f4)
@@ -92,6 +106,27 @@ using the same listing snapshot. These are retrieval checks. They do not measure
 reasoning, the percentage of supported Cloudflare products or an advantage over Cloudflare's official tools.
 
 ## From a lead to evidence
+
+### Short product names in update requests
+
+On December 14, 2026 at 13:37 UTC, we compared `recommend` in v0.9.0 and the v0.10.0
+candidate. We used the same clock and reused the first response to each public URL across both
+runs. All three publication sources were readable. Each cell counts the announcement leads shown
+for that request, before checking whether the announced change helps a project.
+
+| Query | v0.9.0 | v0.10.0 candidate |
+| --- | ---: | ---: |
+| K2の最新情報は？ | 0 | 2 |
+| D1の新機能は？ | 0 | 2 |
+| Recent R2 changes | 0 | 2 |
+| KV updates | 0 | 2 |
+| WAF updates | 0 | 4 |
+
+The K2 results included [that day's Consume latency change](https://developers.cloudflare.com/changelog/post/2026-12-14-consume-read-throughput/).
+Some hits were mentions in Wrangler releases. All twelve results were product matches, with
+`direct_match: false`. This small comparison tests a known omission. It cannot measure accuracy on
+unseen questions or guarantee complete coverage. Feeds change, so the [regression tests](../../test/discover/recent-options.test.ts)
+use fixed examples, including a model number, an excluded product and an ambiguous label.
 
 ### Matching releases to products and decisions
 

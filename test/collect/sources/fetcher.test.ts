@@ -183,16 +183,35 @@ describe("httpFetcher", () => {
     expect(await failure(streamed(new URL(KV)))).toMatchObject({ code: "E_FETCH_FAILED", got: "too_large" });
   });
 
-  it("times out, and never passes on the platform's error text", async () => {
+  it.each([false, true])("times out without passing on the platform's error text (caller signal: %s)", async (withSignal) => {
     const hang = (async (_u: unknown, init?: RequestInit) =>
       new Promise<Response>((_, reject) => init?.signal?.addEventListener("abort", () => reject(new Error("socket hang up at 10.0.0.7"))))) as typeof fetch;
-    const f = await failure(httpFetcher({ maxBytes: 1024, timeoutMs: 20 }, hang)(new URL(KV)));
+    const signal = withSignal ? new AbortController().signal : undefined;
+    const f = await failure(httpFetcher({ maxBytes: 1024, timeoutMs: 20, signal }, hang)(new URL(KV)));
     expect(f).toMatchObject({ code: "E_FETCH_FAILED", got: "timeout" });
     expect(f.text).not.toContain("10.0.0.7");
+    expect(signal?.aborted).not.toBe(true);
   });
 
   it("gives up after too many redirects", async () => {
     const f = httpFetcher(limits, fakeFetch({ [KV]: () => new Response(null, { status: 302, headers: { location: KV } }) }, []));
     expect(await failure(f(new URL(KV)))).toMatchObject({ code: "E_FETCH_FAILED", got: "too_many_redirects" });
+  });
+
+  it("starts neither a redirect nor the next page after the caller cancels", async () => {
+    const stop = new AbortController();
+    const calls: { url: string }[] = [];
+    const read = httpFetcher({ ...limits, signal: stop.signal }, fakeFetch({
+      [KV]: () => {
+        stop.abort("private cancellation detail");
+        return new Response(null, { status: 302, headers: { location: "/kv/next/" } });
+      },
+    }, calls));
+    for (const url of [KV, KV + "another/"]) {
+      const error = await failure(read(new URL(url)));
+      expect(error.code).toBe("E_FETCH_FAILED");
+      expect(error.text).not.toContain("private cancellation detail");
+    }
+    expect(calls.map(call => call.url)).toEqual([KV]);
   });
 });

@@ -118,6 +118,9 @@ it("prepares only the shared skill, marketplaces and public plugins, then starts
     "plugin/skills/flareplan/references/project.md", "plugin/assets/logo.png"];
   for (const file of copied) expect(readFileSync(join(output, file)).equals(readFileSync(join(root, file)))).toBe(true);
   expect(json(join(output, ".claude-plugin/marketplace.json")).plugins[0].description).toMatch(/GitHub installs/i);
+  // OMP prefers its own catalog. A prepared copy must use the local plugin, even with project access.
+  expect(existsSync(join(output, ".omp-plugin/marketplace.json"))).toBe(false);
+  expect(json(join(output, ".claude-plugin/marketplace.json")).plugins[0].source).toBe("./plugin");
   const claude = "plugin/.claude-plugin/plugin.json";
   const original = json(join(root, claude));
   expect(original.hooks).toBeUndefined();
