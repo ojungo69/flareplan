@@ -1,9 +1,11 @@
 import { readFileSync } from "node:fs";
+import { createHash } from "node:crypto";
 import { describe, expect, it } from "vitest";
 import { parse as parseYaml } from "yaml";
 import { digest } from "../../src/core/canonical.ts";
 import { GENERATED } from "../../src/core/ledger.ts";
 import type { Model } from "../../src/core/schema/model.ts";
+import { CodeSnapshot } from "../../src/core/schema/code.ts";
 import { CheckResult, Decision, SourceFact } from "../../src/core/schema/records.ts";
 import { madrLangOf, renderMadr } from "../../src/report/madr.ts";
 
@@ -14,7 +16,8 @@ const requirementInput = json("schema/RequirementInput.json");
 
 function model(d: Decision): Model {
   const req = { id: d.requirements[0]!, digest: digest(requirementInput), input: { ...requirementInput, assumptions: ["slots are 15 minutes"] }, file: "inputs/requirements/x.yaml" };
-  return { requirements: [req], facts: new Map([[fact.id, fact]]) } as unknown as Model;
+  const code = CodeSnapshot.parse({ ...json("schema/CodeSnapshot.json"), facts: [] });
+  return { requirements: [req], code, facts: new Map([[fact.id, fact]]) } as unknown as Model;
 }
 
 /** Splits a rendered ADR into its front matter (parsed) and its Markdown body. */
@@ -39,6 +42,32 @@ const MADR = [
 ];
 
 describe("renderMadr", () => {
+  it("preserves historical acceptance and names a code reference absent from the current scan", () => {
+    const d = decision();
+    const text = renderMadr(d, model(d), "en", []);
+    expect(text).toContain("accepted when recorded, now insufficient");
+    expect(text).toContain("code_not_verified");
+    expect(d.judgments[0]?.accepted).toBe(true);
+  });
+
+  it("protects context, assumptions and legacy code keys in the Markdown and YAML (#16)", () => {
+    const token = createHash("sha256").update("fixture-madr").digest("base64url").slice(0, 40);
+    const divided = token.slice(0, 20) + "\t" + token.slice(20);
+    const key = "env.use:src/index.ts#$u002fUsers$u002ffixture-user";
+    const d = { ...decision(), context: "Context Bearer " + divided, drivers: ["/Users/fixture-home"] };
+    const m = model(d);
+    m.requirements[0]!.input.assumptions = ["/home/fixture-assumption"];
+    m.requirements[0]!.input.links = { code: [key] };
+    const result = CheckResult.parse({ ...json("schema/CheckResult.json"), subject: key });
+    const rendered = renderMadr(d, m, "en", [result]);
+    const { front, body } = split(rendered);
+    expect(rendered.includes(token.slice(-10))).toBe(false);
+    expect(rendered).not.toMatch(/fixture-(?:user|home|assumption)/);
+    expect(front).toMatchObject({ flareplan: { results: [{ status: result.status }] } });
+    expect(body).toContain("Context Bearer &lt;redacted&gt;");
+    expect(body).toContain(result.rule);
+  });
+
   it("follows the MADR 4 heading order, with one Pros and Cons subsection per option", () => {
     const d = decision();
     const { body } = split(renderMadr(d, model(d), "en", []));

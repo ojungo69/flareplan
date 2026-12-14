@@ -50,6 +50,142 @@ function req(input: Record<string, unknown> = {}): Requirement {
 const by = (r: DiscoverResult, key: string) => r.candidates.find((c) => c.key === key)!;
 
 describe("discover", () => {
+  it("leaves a declared but explicitly refused feature open on a shared service", () => {
+    const denied = "browser-automation";
+    const capabilities = [denied, "browser-page-export"];
+    const input = req({ title: "Capture", statement: "No browser automation. Take a screenshot.", capabilities });
+    const result = discover(input, model());
+    expect(result.capabilities).toEqual(capabilities);
+    expect(by(result, "minimal-change")).toMatchObject({
+      products: ["browser-run"], satisfies: ["browser-page-export"], unverified: [denied],
+    });
+    const only = discover(req({ ...input.input, capabilities: [denied] }), model());
+    expect(by(only, "minimal-change")).toMatchObject({ products: [], satisfies: [], unverified: [denied] });
+  });
+
+  it.each(["Review integrations.", "Do not search the public web."])(
+    "keeps a required web search route conditional in %s", statement => {
+      const result = discover(req({ title: "", statement, capabilities: ["web-search-routing"] }), model());
+      const plan = by(result, "minimal-change");
+      expect(result.capabilities).toEqual(["web-search-routing"]);
+      expect(plan.unverified).toContain("web-search-routing");
+      expect(plan.satisfies).not.toContain("web-search-routing");
+      if (statement.startsWith("Do not")) expect(plan.products).toEqual([]);
+      else expect(plan.products).toEqual(expect.arrayContaining(["web-search", "ai-gateway"]));
+    });
+
+  it.each([
+    ["Create a custom TCP proxy with a Worker origin.", "custom-tcp-proxy"],
+    ["Use a TCP reverse proxy for SSH on port 22.", "custom-tcp-proxy"],
+    ["Publish a local web service. We cannot operate a connector.", "public-http-tunnel"],
+    ["No browser automation. Create a screenshot.", "browser-automation"],
+  ])("keeps guesses within scope for %s", (statement, excluded) => {
+    const result = discover(req({ title: "", statement, capabilities: [] }), model());
+    expect(result.capabilities).not.toContain(excluded);
+    expect(result.candidates.flatMap(c => c.satisfies)).not.toContain(excluded);
+  });
+
+  it("keeps a request unresolved rather than adding an explicitly refused dependency", () => {
+    const statement = "Search the public web. We cannot use AI Gateway.";
+    for (const capabilities of [[], ["public-web-search"]]) {
+      const result = discover(req({ title: "", statement, capabilities }), model());
+      expect(result.capabilities).toEqual(["public-web-search"]);
+      expect(by(result, "minimal-change").unverified).toContain("public-web-search");
+      expect(result.candidates.flatMap(c => c.products)).not.toContain("ai-gateway");
+    }
+  });
+
+  it("requires a delivery target before attributing object events to an existing bucket", () => {
+    const r2: Binding = { type: "r2", name: "MEDIA", bucket_name: "sample-media", jurisdiction: "default", remote: false };
+    const result = discover(req({ capabilities: ["object-event-notifications"] }), model({ config: configWith([r2]) }));
+    expect(by(result, "status-quo")).toMatchObject({ products: ["r2"], satisfies: [], unverified: ["object-event-notifications"] });
+    expect(by(result, "minimal-change")).toMatchObject({ products: ["r2", "queues"], satisfies: ["object-event-notifications"] });
+  });
+  it.each([
+    ["public-web-search", ["web-search", "ai-gateway"], "SF-search-through-gateway", true],
+    ["object-event-notifications", ["r2", "queues"], "SF-row-queues", false],
+    ["iceberg-analytics", ["basin-sql", "basin-catalog", "r2"], "", false],
+  ] as const)("includes required intermediaries for %s and verifies their evidence", (ability, products, specific, beta) => {
+    const m = model();
+    const input = req({ capabilities: [ability] });
+    const result = discover(input, m);
+    const minimal = result.candidates.find(c => c.kind === "minimal-change")!;
+    expect(result.capabilities).toEqual([ability]);
+    expect(minimal.products).toEqual(expect.arrayContaining([...products]));
+    const id = specific || m.catalog.products.find(p => p.id === "r2")!.capabilities.find(c => c.capability === "object-storage")!.fact_ids[0]!;
+    expect(minimal.facts.find(f => f.capability === ability)?.fact_ids).toContain(id);
+    if (beta) expect(minimal.unverified).toContain(ability);
+    const facts = new Map(m.facts);
+    facts.delete(id);
+    const missing = discover(input, model({ facts })).candidates.find(c => c.kind === "minimal-change")!;
+    expect(missing.satisfies).not.toContain(ability);
+    expect(missing.unverified).toContain(ability);
+  });
+
+  it.each([
+    ["AI が書いたコードを隔離して実行する", "sandbox", "isolated-code-execution"],
+    ["Run untrusted code in an isolated environment", "dynamic-workers", "isolated-code-execution"],
+    ["既存のコンテナイメージを使いたい", "containers", "container-image-runtime"],
+    ["Generate a PDF from a web page", "browser-run", "browser-page-export"],
+    ["画像をリサイズして小さくしたい", "images", "image-transformation"],
+    ["Deliver on-demand video", "stream", "video-streaming"],
+    ["フォームを bot から守りたい", "turnstile", "form-bot-check"],
+
+    ["受信メールを処理する", "email-service", "inbound-email"],
+  ])("finds a documented lead and a condition for %s", (statement, product, capability) => {
+    const r = discover(req({ title: "", statement, capabilities: [] }), model());
+    expect(r.capabilities).toContain(capability);
+    const option = r.candidates.find(c => c.products.includes(product) && c.satisfies.includes(capability));
+    expect(option?.facts).toContainEqual({ capability, fact_ids: expect.arrayContaining([expect.stringMatching(/^SF-/)]) });
+    expect(option?.conditions).toContainEqual(expect.objectContaining({ capability, product, condition: expect.any(String) }));
+  });
+
+  it("keeps a beta feature separate from the rest of the same service", () => {
+    const r = discover(req({ title: "", statement: "Send an order confirmation email, then process incoming email", capabilities: [] }), model());
+    const option = by(r, "minimal-change");
+    expect(option.products).toEqual(["email-service"]);
+    expect(option.satisfies).toEqual(["inbound-email"]);
+    expect(option.unverified).toEqual(["transactional-email"]);
+    expect(option.facts).toContainEqual({ capability: "transactional-email", fact_ids: ["SF-email-service-outbound"] });
+  });
+
+  it("retains a send_email binding without treating it as an inbound email route", () => {
+    const read: RawConfigRead = { value: { name: "worker", send_email: [{ name: "MAIL" }] }, lineOf: () => 1, errors: [], dynamic: [] };
+    const config = ProjectConfig.parse(normalizeConfig(read, "wrangler.jsonc", "wrangler-jsonc", loadInheritanceTable(), digestText("mail")));
+    const m = model({ config });
+    const capabilities = ["inbound-email", "transactional-email"];
+    const need = req({ capabilities, semantics: { source_of_truth: "external" } });
+    expect(productsInUse(m)).toEqual(["email-service"]);
+    const result = discover(need, m);
+    for (const key of ["status-quo", "keep-external"]) {
+      const current = by(result, key);
+      expect(current).toMatchObject({ satisfies: [], unverified: capabilities, missing: [] });
+      expect(current.conditions).toContainEqual(expect.objectContaining({ capability: "inbound-email", condition: expect.stringContaining("send_email") }));
+    }
+    const minimal = by(result, "minimal-change");
+    expect(minimal).toMatchObject({ products: ["email-service"], satisfies: ["inbound-email"], unverified: ["transactional-email"] });
+    expect(minimal.conditions).toContainEqual(expect.objectContaining({
+      capability: "inbound-email", condition: expect.stringMatching(/Email Routing.*top-level.*addresses.*email\(\)/),
+    }));
+    expect(minimal.conditions?.some(c => c.condition.includes("binding is missing"))).toBe(false);
+    expect(minimal.facts).toContainEqual({ capability: "inbound-email", fact_ids: ["SF-email-service-inbound"] });
+    m.facts.set("SF-email-service-inbound", { ...m.facts.get("SF-email-service-inbound")!, freshness: "stale" });
+    expect(discover(need, m).candidates.every(c => c.satisfies.length === 0)).toBe(true);
+  });
+
+  it("does not use send_email as proof of an unrelated project capability on the same service", () => {
+    const capability = "project-mail-archive";
+    const m = model({ config: configWith([{ type: "other", name: "MAIL", config_key: "send_email[0]", remote: false }]) });
+    m.catalog = { ...m.catalog, products: m.catalog.products.map(p => p.id !== "email-service" ? p : {
+      ...p, capabilities: [...p.capabilities, { product: p.id, capability, condition: "Enable archiving.", fact_ids: ["SF-email-service-inbound"] }],
+    }) };
+    const result = discover(req({ capabilities: [capability], semantics: { external_writers: ["archive"] } }), m);
+    for (const key of ["status-quo", "keep-external"]) {
+      expect(by(result, key)).toMatchObject({ satisfies: [], unverified: [capability] });
+    }
+    expect(by(result, "minimal-change").satisfies).toEqual([capability]);
+  });
+
   it.each(["Separate repositories that standard Git clients can clone", "Git 互換のリポジトリをプロジェクトごとに用意したい"])("finds a verified service from the need without naming a product: %s", (statement) => {
     const r = discover(req({ title: "", statement, capabilities: [] }), model());
     expect(r.capabilities).toContain("git-compatible-repositories");
@@ -231,6 +367,13 @@ describe("discover", () => {
     expect(by(r, "status-quo").missing).toEqual([]);
   });
 
+  it.each([[d1, "SF-d1-conditional-update"], [kv, "SF-kv-no-atomic"]] as const)("withholds both claims and gaps when the context of a current quote needs review", (binding, id) => {
+    const facts = new Map(seed);
+    facts.set(id, { ...facts.get(id)!, freshness: "current", needs_review: true });
+    const current = by(discover(req({ capabilities: ["single-winner"] }), model({ config: configWith([binding]), facts })), "status-quo");
+    expect(current).toMatchObject({ satisfies: [], missing: [], unverified: ["single-winner"] });
+  });
+
   it("a claim whose fact is no longer current is unverified, not satisfied", () => {
     const stale = new Map(seed);
     stale.set("SF-d1-conditional-update", { ...seed.get("SF-d1-conditional-update")!, freshness: "stale" } as SourceFact);
@@ -320,6 +463,14 @@ describe("discover", () => {
 });
 
 describe("productsInUse", () => {
+  it("recognizes directly declared service bindings without guessing the SDK behind a Durable Object", () => {
+    const bindings = ["browser", "images", "stream", "worker_loaders[0]", "send_email[0]"].map((config_key, i): Binding => ({
+      type: "other", config_key, name: "B" + i, remote: false,
+    }));
+    const config = configWith([...bindings, { type: "durable_object", name: "DO", class_name: "Room", script_name: null }]);
+    expect(productsInUse(model({ config })).sort()).toEqual(["browser-run", "durable-objects", "dynamic-workers", "email-service", "images", "stream"]);
+  });
+
   it("reads bindings, queue consumers, other config keys and code facts, in catalog order", () => {
     const base = configWith([d1, { type: "other", name: "HD", config_key: "hyperdrive[0]", remote: false }]);
     const config = ProjectConfig.parse({

@@ -295,3 +295,6 @@ export function matchQuote(all: readonly Unit[], q: string, withNearest = false,
     .map(({ n }) => n);
   return { found: false, section: null, context: null, nearest };
 }
+
+/** The docs render this external-link indicator in text style. Keep the arrow when displaying plain text. */
+export const plainLinkMarker = (s: string) => s.replaceAll("↗\uFE0E", "↗");

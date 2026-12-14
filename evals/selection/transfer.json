@@ -1,0 +1,340 @@
+[
+  {
+    "id": "t01",
+    "language": "ja",
+    "category": "keep",
+    "query": "測量会社です。納品データと仮の地形図が同じR2バケットにあり、キーの先頭で区別できます。作成から45日たった仮の地図だけ順次消したいです。数日のずれは許容できますが、毎晩全件を調べる処理は必要ですか？",
+    "workers_plan": "unknown",
+    "zone_plan": "unknown",
+    "existing": [
+      "r2"
+    ],
+    "required": [
+      [
+        "r2"
+      ]
+    ],
+    "rationale": "A prefix-scoped R2 lifecycle rule can expire the temporary objects by age. Removal runs asynchronously.",
+    "sources": [
+      "https://developers.cloudflare.com/r2/buckets/object-lifecycles/"
+    ]
+  },
+  {
+    "id": "t02",
+    "language": "en",
+    "category": "keep",
+    "query": "Our museum audio guide reads a small translated caption file by exhibit number and language from Workers KV. Thousands of visitors see the same text between monthly edits. It is fine if an old translation lingers after an edit. Do we gain anything by moving this lookup to a relational database?",
+    "workers_plan": "paid",
+    "zone_plan": "unknown",
+    "existing": [
+      "kv"
+    ],
+    "required": [
+      [
+        "kv"
+      ]
+    ],
+    "rationale": "KV suits frequent lookups by a known key and infrequent edits when readers tolerate propagation delay.",
+    "sources": [
+      "https://developers.cloudflare.com/kv/concepts/how-kv-works/"
+    ]
+  },
+  {
+    "id": "t03",
+    "language": "ja",
+    "category": "keep",
+    "query": "古着通販の写真はCloudflare Imagesに原寸のJPEGで登録済みです。一覧には正方形の切り抜き、商品詳細には縦横比を保って幅1200ピクセル以内に収めた画像が必要です。小さい写真は詳細で拡大したくありません。別の変換サーバーを用意すべきですか？",
+    "workers_plan": "unknown",
+    "zone_plan": "pro",
+    "existing": [
+      "images"
+    ],
+    "required": [
+      [
+        "images"
+      ]
+    ],
+    "rationale": "Two hosted image variants can use cover for the square and scale-down for the detail view.",
+    "sources": [
+      "https://developers.cloudflare.com/images/manage-images/create-variants/"
+    ]
+  },
+  {
+    "id": "t04",
+    "language": "en",
+    "category": "keep",
+    "query": "Each rehearsal at our theatre already has a Durable Object relaying stage cues over WebSockets. The tablets sit connected through long breaks. Can we stop paying for idle compute between cues without making the crew reconnect or moving the sockets to another host?",
+    "workers_plan": "paid",
+    "zone_plan": "unknown",
+    "existing": [
+      "durable-objects"
+    ],
+    "required": [
+      [
+        "durable-objects"
+      ]
+    ],
+    "rationale": "The hibernation API can preserve incoming sockets during idle eviction. Reconstruct any transient state on wake.",
+    "sources": [
+      "https://developers.cloudflare.com/durable-objects/best-practices/websockets/"
+    ]
+  },
+  {
+    "id": "t05",
+    "language": "en",
+    "category": "alternative",
+    "query": "Our freight quoting API runs on Workers. Most of the delay overseas comes from opening a fresh connection to a regional PostgreSQL server. We must keep that database and read fresh rates each time. Can Cloudflare reuse connections for us without caching query results?",
+    "workers_plan": "paid",
+    "zone_plan": "unknown",
+    "existing": [
+      "workers"
+    ],
+    "required": [
+      [
+        "hyperdrive"
+      ]
+    ],
+    "rationale": "Hyperdrive still pools connections when its query cache is disabled, leaving the regional database authoritative.",
+    "sources": [
+      "https://developers.cloudflare.com/hyperdrive/concepts/connection-pooling/",
+      "https://developers.cloudflare.com/hyperdrive/concepts/query-caching/"
+    ]
+  },
+  {
+    "id": "t06",
+    "language": "ja",
+    "category": "alternative",
+    "query": "配車アプリのWorkersで新しい料金表示を試します。今はKVの真偽値で全社一斉に切り替えています。次は関西の加盟店のうち約5%だけに見せ、同じ店舗には毎回同じ画面を出したいです。対象の絞り込みや割合変更を再デプロイなしで運用できる仕組みはありますか？",
+    "workers_plan": "paid",
+    "zone_plan": "unknown",
+    "existing": [
+      "workers",
+      "kv"
+    ],
+    "required": [
+      [
+        "flagship"
+      ]
+    ],
+    "rationale": "Flagship combines attribute targeting with deterministic percentage rollout using a stable store key. Operators can adjust rules independently of code.",
+    "sources": [
+      "https://developers.cloudflare.com/flagship/",
+      "https://developers.cloudflare.com/flagship/targeting/percentage-rollouts/"
+    ]
+  },
+  {
+    "id": "t07",
+    "language": "en",
+    "category": "alternative",
+    "query": "Our editorial desk buys two hosted language models for tagging press releases. Each newsroom app has its own retry code. Could we give the apps one model name, switch to the backup provider on failure and see token counts across requests while keeping both vendors?",
+    "workers_plan": "unknown",
+    "zone_plan": "unknown",
+    "existing": [],
+    "required": [
+      [
+        "ai-gateway"
+      ]
+    ],
+    "rationale": "AI Gateway provides ordered fallback behind one model alias and reports token usage across requests.",
+    "sources": [
+      "https://developers.cloudflare.com/ai-gateway/",
+      "https://developers.cloudflare.com/ai-gateway/features/routing/model-aliases/"
+    ]
+  },
+  {
+    "id": "t08",
+    "language": "ja",
+    "category": "alternative",
+    "query": "印刷所の入稿受付はWorkersです。入稿チェック後、最長3日間は取引先からの校了通知を待ち、届いたら印刷手配に進みます。外部APIが一時的に落ちたらその工程から再試行したいです。進捗テーブルと定期巡回を自作せずに済みますか？",
+    "workers_plan": "paid",
+    "zone_plan": "unknown",
+    "existing": [
+      "workers"
+    ],
+    "required": [
+      [
+        "workflows"
+      ]
+    ],
+    "rationale": "Workflows persists step progress, waits for an approval event and supports retries per step. External side effects still need idempotency.",
+    "sources": [
+      "https://developers.cloudflare.com/workflows/",
+      "https://developers.cloudflare.com/workflows/build/events-and-parameters/"
+    ]
+  },
+  {
+    "id": "t09",
+    "language": "ja",
+    "category": "combination",
+    "query": "広告制作会社です。公開直後の自社キャンペーンページをまとめてWorkersに渡し、受付だけすぐ返したいです。裏ではJavaScriptでバナーが表示されてからブラウザのスクリーンショットを撮り、既存の保管先に送ります。再試行しても失敗した依頼を別の受け皿に残すには何を組み合わせますか？",
+    "workers_plan": "paid",
+    "zone_plan": "unknown",
+    "existing": [
+      "workers"
+    ],
+    "required": [
+      [
+        "queues"
+      ],
+      [
+        "browser-run"
+      ]
+    ],
+    "rationale": "Queues can decouple intake from capture and move failed jobs to a dead letter queue. Browser Run can wait for rendered content and take screenshots.",
+    "sources": [
+      "https://developers.cloudflare.com/queues/",
+      "https://developers.cloudflare.com/queues/configuration/dead-letter-queues/",
+      "https://developers.cloudflare.com/browser-run/quick-actions/screenshot-endpoint/"
+    ]
+  },
+  {
+    "id": "t10",
+    "language": "en",
+    "category": "combination",
+    "query": "Our knitting school sells recorded lessons and ZIP bundles of printable patterns. We need automatic video encoding with playback that adjusts to the connection. For the bundles our existing checkout must issue short-lived S3-compatible download links to private files. Which Cloudflare services should handle the two parts?",
+    "workers_plan": "unknown",
+    "zone_plan": "unknown",
+    "existing": [],
+    "required": [
+      [
+        "stream"
+      ],
+      [
+        "r2"
+      ]
+    ],
+    "rationale": "Stream handles adaptive video encoding and playback. R2 supports temporary signed GET requests for the separate pattern archives.",
+    "sources": [
+      "https://developers.cloudflare.com/stream/",
+      "https://developers.cloudflare.com/r2/api/s3/presigned-urls/"
+    ]
+  },
+  {
+    "id": "t11",
+    "language": "ja",
+    "category": "combination",
+    "query": "部品商社で、修理メモを入れると意味の近い過去の故障事例を5件返す機能をWorkersに追加します。文章を数値ベクトルに変えるモデルはCloudflare上で呼び出し、索引には自社の事例IDを指定して個別に追加・削除したいです。回答文の生成は不要で、IDと類似度だけ欲しいです。どんな構成が合いますか？",
+    "workers_plan": "paid",
+    "zone_plan": "unknown",
+    "existing": [
+      "workers"
+    ],
+    "required": [
+      [
+        "workers-ai"
+      ],
+      [
+        "vectorize"
+      ]
+    ],
+    "rationale": "Workers AI can embed the notes. Vectorize supports explicit IDs, deletion and ranked similarity results with scores.",
+    "sources": [
+      "https://developers.cloudflare.com/workers-ai/",
+      "https://developers.cloudflare.com/vectorize/get-started/embeddings/",
+      "https://developers.cloudflare.com/vectorize/reference/client-api/"
+    ]
+  },
+  {
+    "id": "t12",
+    "language": "en",
+    "category": "combination",
+    "query": "Our seed exchange already publishes its catalogue on Cloudflare Pages. The signup form gets automated junk. Can we keep the form handler in that same deployment and embed a check that avoids image puzzles? The handler must verify a token server-side before forwarding any signup to our existing mailing system.",
+    "workers_plan": "free",
+    "zone_plan": "free",
+    "existing": [
+      "pages"
+    ],
+    "required": [
+      [
+        "pages"
+      ],
+      [
+        "turnstile"
+      ]
+    ],
+    "rationale": "Pages Functions can process the submission in the current project and validate the embedded Turnstile challenge with Siteverify before forwarding.",
+    "sources": [
+      "https://developers.cloudflare.com/pages/functions/",
+      "https://developers.cloudflare.com/turnstile/",
+      "https://developers.cloudflare.com/turnstile/get-started/server-side-validation/"
+    ]
+  },
+  {
+    "id": "t13",
+    "language": "ja",
+    "category": "breadth",
+    "query": "市民マラソンの申込初日は正規の参加者が殺到します。Cloudflare DNSでプロキシ済みの申込サイトが1つあり、Businessプランです。混雑時はエラーを返さず、ブラウザに待ち時間の目安を出して、空きができ次第、先着順に案内できますか？",
+    "workers_plan": "unknown",
+    "zone_plan": "business",
+    "existing": [
+      "dns"
+    ],
+    "required": [
+      [
+        "waiting-room"
+      ]
+    ],
+    "rationale": "A basic Waiting Room on Business supports FIFO admission for one proxied site and shows visitors estimated waits.",
+    "sources": [
+      "https://developers.cloudflare.com/waiting-room/",
+      "https://developers.cloudflare.com/waiting-room/plans/"
+    ]
+  },
+  {
+    "id": "t14",
+    "language": "en",
+    "category": "breadth",
+    "query": "Cold storage depots send sensor readings to our public MQTT broker over raw TCP. The devices cannot switch to HTTP or install a client. What can sit in front of the broker to hide its origin address and absorb denial-of-service traffic? We have Enterprise and can buy an add-on.",
+    "workers_plan": "unknown",
+    "zone_plan": "enterprise",
+    "existing": [],
+    "required": [
+      [
+        "spectrum"
+      ]
+    ],
+    "rationale": "Spectrum can proxy custom TCP applications such as MQTT and protect the origin. This use requires an Enterprise add-on.",
+    "sources": [
+      "https://developers.cloudflare.com/spectrum/"
+    ]
+  },
+  {
+    "id": "t15",
+    "language": "ja",
+    "category": "breadth",
+    "query": "地方紙のサイトはCloudflare DNSを使い、同じ記事を配信する本番と予備のサーバーがあります。普段は本番だけに送り、定期的なHTTP監視で異常が続いた時だけ予備に切り替え、復旧したら戻したいです。担当者が夜中にDNSを書き換えずに済む有料オプションはありますか？",
+    "workers_plan": "unknown",
+    "zone_plan": "pro",
+    "existing": [
+      "dns"
+    ],
+    "required": [
+      [
+        "load-balancing"
+      ]
+    ],
+    "rationale": "Load Balancing can use health monitors and ordered pools to automate failover and failback between primary and standby origins.",
+    "sources": [
+      "https://developers.cloudflare.com/load-balancing/",
+      "https://developers.cloudflare.com/load-balancing/understand-basics/traffic-steering/steering-policies/standard-options/"
+    ]
+  },
+  {
+    "id": "t16",
+    "language": "en",
+    "category": "breadth",
+    "query": "A ferry operator wants to publish its existing HTTP departure board to anyone with a browser under its own hostname. The terminal runs behind carrier NAT with no public IP. We can run a connector there and allow outbound traffic only. How can we expose the board without moving the app or requiring passengers to sign in?",
+    "workers_plan": "unknown",
+    "zone_plan": "free",
+    "existing": [],
+    "required": [
+      [
+        "tunnel"
+      ]
+    ],
+    "rationale": "Cloudflare Tunnel lets an outbound connector publish a local HTTP service on a public hostname without a public origin IP.",
+    "sources": [
+      "https://developers.cloudflare.com/tunnel/"
+    ]
+  }
+]

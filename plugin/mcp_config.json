@@ -1,0 +1,8 @@
+{
+  "mcpServers": {
+    "flareplan": {
+      "command": "sh",
+      "args": ["${PLUGIN_ROOT}/scripts/start-mcp"]
+    }
+  }
+}

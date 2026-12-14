@@ -8,7 +8,7 @@
     {
       "name": "flareplan",
       "source": "./plugin",
-      "description": "The flareplan skill and two optional hooks; they run the FlarePlan CLI installed next to this plugin."
+      "description": "Compare Cloudflare services locally. Direct GitHub installs download verified files from GitHub and Node.js on first use. No account required."
     }
   ]
 }

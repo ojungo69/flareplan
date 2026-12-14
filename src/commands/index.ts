@@ -1,35 +1,35 @@
-import { attest } from "./attest.ts";
-import { catalog } from "./catalog.ts";
-import { change } from "./change.ts";
-import { changes } from "./changes.ts";
-import { check } from "./check.ts";
 import type { Command } from "./context.ts";
-import { cost } from "./cost.ts";
-import { decision } from "./decision.ts";
-import { discover } from "./discover.ts";
-import { doctor } from "./doctor.ts";
-import { explainCode } from "./explain-code.ts";
-import { explain } from "./explain.ts";
-import { facts } from "./facts.ts";
 import { type CommandHelp, help, HELP } from "./help.ts";
-import { init } from "./init.ts";
-import { inspect } from "./inspect.ts";
-import { next } from "./next.ts";
-import { obligation } from "./obligation.ts";
-import { products } from "./products.ts";
-import { proposal } from "./proposal.ts";
-import { report } from "./report.ts";
-import { req } from "./req.ts";
-import { review } from "./review.ts";
-import { sources } from "./sources.ts";
-import { start } from "./start.ts";
-import { suppress } from "./suppress.ts";
-import { trust } from "./trust.ts";
 
-/** The command table (spec §13.1): the first CLI word selects the command. Each verb lives in its own file, so
- * CLI commands and the stdio MCP adapter use the same implementations. */
+/** Resolve only the requested verb. Every import path is fixed in this table. */
 const TABLE = {
-  help, start, init, inspect, discover, products, catalog, req, proposal, review, check, attest, sources, facts, changes, change, cost, next, explain, "explain-code": explainCode, report, doctor, decision, obligation, suppress, trust,
+  help,
+  start: async (...args) => (await import("./start.ts")).start(...args),
+  init: async (...args) => (await import("./init.ts")).init(...args),
+  inspect: async (...args) => (await import("./inspect.ts")).inspect(...args),
+  discover: async (...args) => (await import("./discover.ts")).discover(...args),
+  products: async (...args) => (await import("./products.ts")).products(...args),
+  recommend: async (...args) => (await import("./recommend.ts")).recommend(...args),
+  catalog: async (...args) => (await import("./catalog.ts")).catalog(...args),
+  req: async (...args) => (await import("./req.ts")).req(...args),
+  proposal: async (...args) => (await import("./proposal.ts")).proposal(...args),
+  review: async (...args) => (await import("./review.ts")).review(...args),
+  check: async (...args) => (await import("./check.ts")).check(...args),
+  attest: async (...args) => (await import("./attest.ts")).attest(...args),
+  sources: async (...args) => (await import("./sources.ts")).sources(...args),
+  facts: async (...args) => (await import("./facts.ts")).facts(...args),
+  changes: async (...args) => (await import("./changes.ts")).changes(...args),
+  change: async (...args) => (await import("./change.ts")).change(...args),
+  cost: async (...args) => (await import("./cost.ts")).cost(...args),
+  next: async (...args) => (await import("./next.ts")).next(...args),
+  explain: async (...args) => (await import("./explain.ts")).explain(...args),
+  "explain-code": async (...args) => (await import("./explain-code.ts")).explainCode(...args),
+  report: async (...args) => (await import("./report.ts")).report(...args),
+  doctor: async (...args) => (await import("./doctor.ts")).doctor(...args),
+  decision: async (...args) => (await import("./decision.ts")).decision(...args),
+  obligation: async (...args) => (await import("./obligation.ts")).obligation(...args),
+  suppress: async (...args) => (await import("./suppress.ts")).suppress(...args),
+  trust: async (...args) => (await import("./trust.ts")).trust(...args),
 } satisfies Record<string, Command>;
 export const COMMANDS: Readonly<Record<string, Command>> = TABLE;
 

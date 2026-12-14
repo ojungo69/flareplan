@@ -1,1 +1,3 @@
 .flareplan/ledger/events.jsonl merge=union
+plugin/release.txt text eol=lf
+plugin/scripts/* text eol=lf
