@@ -8,6 +8,35 @@ const runtime = process.versions.bun ? "bun" : "node";
 const read = (file) => readFileSync(join(root, file), "utf8");
 const json = (value) => JSON.stringify(value, null, 2) + "\n";
 
+function hookLauncher(files, entry) {
+  if (process.platform === "win32") {
+    const helper = "plugin/hooks/quiet.mjs";
+    files.set(helper, read(helper));
+    return { command: process.execPath, args: ["${CLAUDE_PLUGIN_ROOT}/hooks/quiet.mjs", entry] };
+  }
+  // A moved runtime must stay silent. Paths are separate arguments, never shell text.
+  return { command: "/bin/sh", args: ["-c", '"$1" "$2" 2>/dev/null || :', "flareplan-hook", process.execPath, entry] };
+}
+
+function prepareClaude(files, server, withHooks) {
+  const claude = "plugin/.claude-plugin/plugin.json";
+  const manifest = JSON.parse(read(claude));
+  // Local copies already have a server and runtime.
+  const downloads = new Set(["github.com", "release-assets.githubusercontent.com", "nodejs.org"]);
+  manifest.network.hosts = manifest.network.hosts.filter(host => !downloads.has(host));
+  if (withHooks) {
+    const file = "plugin/hooks/claude.json";
+    const hooks = JSON.parse(read(file));
+    const entry = join(dirname(server), "hooks", server.endsWith(".ts") ? "run.ts" : "run.js");
+    if (!statSync(entry).isFile()) throw new Error("Missing the Claude hook entry point.");
+    const launcher = hookLauncher(files, entry);
+    for (const hook of Object.values(hooks.hooks).flat().flatMap(group => group.hooks)) Object.assign(hook, launcher);
+    manifest.hooks = "./hooks/claude.json";
+    files.set(file, json(hooks));
+  }
+  files.set(claude, json(manifest));
+}
+
 function bundle(repo, withHooks) {
   const server = ["src/mcp.ts", "dist/mcp.js"].map((file) => join(root, file))
     .find((file) => statSync(file, { throwIfNoEntry: false })?.isFile());
@@ -23,25 +52,7 @@ function bundle(repo, withHooks) {
     "plugin/skills/flareplan/references/project.md",
   ]) files.set(file, read(file));
 
-  const claude = "plugin/.claude-plugin/plugin.json";
-  const manifest = JSON.parse(read(claude));
-  // Local copies already have a server and runtime.
-  const downloads = new Set(["github.com", "release-assets.githubusercontent.com", "nodejs.org"]);
-  manifest.network.hosts = manifest.network.hosts.filter(host => !downloads.has(host));
-  if (withHooks) {
-    const file = "plugin/hooks/claude.json";
-    const hooks = JSON.parse(read(file));
-    const entry = join(dirname(server), "hooks", server.endsWith(".ts") ? "run.ts" : "run.js");
-    if (!statSync(entry).isFile()) throw new Error("Missing the Claude hook entry point.");
-    for (const hook of Object.values(hooks.hooks).flat().flatMap(group => group.hooks)) {
-      // A moved runtime must stay silent. Paths are separate arguments, never shell text.
-      hook.command = "/bin/sh";
-      hook.args = ["-c", '"$1" "$2" 2>/dev/null || :', "flareplan-hook", process.execPath, entry];
-    }
-    manifest.hooks = "./hooks/claude.json";
-    files.set(file, json(hooks));
-  }
-  files.set(claude, json(manifest));
+  prepareClaude(files, server, withHooks);
 
   for (const file of ["plugin/.mcp.json", "plugin/mcp.json", "plugin/mcp_config.json"]) {
     const config = JSON.parse(read(file));

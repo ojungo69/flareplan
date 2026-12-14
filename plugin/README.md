@@ -104,6 +104,9 @@ your project in the same terminal and run `claude --plugin-dir "$PLUGIN_PACKAGE/
 You can combine `--advice-repo /absolute/path/to/project` with `--claude-hooks` in that order.
 
 Only the prepared Claude Code plugin registers the two commands in `hooks/claude.json`.
+On native Windows, that copy starts the selected runtime directly and does not require a POSIX
+shell for its hooks. Keep the runtime installed. Windows launcher generation has been tested on
+macOS. Installation in a native Windows host remains unverified.
 
 - **SessionStart** gives Claude the counts and up to five IDs and template names for open FlarePlan items.
 - **PostToolUse** runs after Edit and Write. If the file is a recorded decision input, it names the decision
