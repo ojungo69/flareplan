@@ -40,6 +40,34 @@ async function research(term: string, pages: Record<string, string> = base, opti
   return { reads, windows, blog: windows.find(w => w.source === "blog")!, changes: windows.find(w => w.source === "changelog")! };
 }
 
+it("preserves version numbers, case and underscores in current and archived Changelog links", async () => {
+  const names = ["orbit-v4.1-flash", "Orbit-v5.12.0", "Orbit_reports", "orbit_reports"];
+  const pages: Record<string, string> = { ...base };
+  const expected = names.map((name, i) => {
+    const number = i + 1;
+    const page = number === 1 ? changelog : changelog + number + "/";
+    pages[page] = changelogPage(number).replace("sample-" + number, name);
+    return changelog + "post/2026-11-01-" + name + "/";
+  });
+  const { changes, reads } = await research("storage", pages);
+  expect(changes).toMatchObject({ status: "ok", primary_status: "ok", matched: 4, skipped: 0, issues: [] });
+  expect(changes.items.map(row => row.url)).toEqual(expected);
+  expect(new Set(changes.items.map(row => row.stable_id)).size).toBe(4);
+  expect(reads.some(url => url.startsWith(changelog + "post/"))).toBe(false);
+});
+
+it.each([".hidden", "update.", "bad..slug", "nested/path", "update?next=1", "update#other", "bad%20link"])(
+  "keeps a malformed Changelog path partial alongside a valid release (%s)", async name => {
+    const invalid = post(2).replace("2026-11-01-sample-2", name);
+    const pages = { ...base, [changelog]: invalid + "\n\n" + changelogPage(1).replace("sample-1", "orbit-v4.1") };
+    const { changes } = await research("storage", pages, { archive: false });
+    expect(changes).toMatchObject({
+      status: "partial", primary_status: "partial", examined: 2, skipped: 1, matched: 1,
+      issues: [{ surface: "primary", reason: "unreadable_entries", count: 1 }],
+      items: [{ url: changelog + "post/2026-11-01-orbit-v4.1/" }],
+    });
+  });
+
 it("reads the current sitemap every time and reuses parsing only for identical public XML", async () => {
   const a = site + "demo-archive-one/";
   const b = site + "demo-archive-two/";

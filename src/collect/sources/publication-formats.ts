@@ -22,7 +22,8 @@ type Heading = (line: string, previous: string) => RecordRead | undefined;
 
 // The raw source stays outside Actions and findings. Limit links to article paths on the source's own site.
 const blogLink = /^https:\/\/blog\.cloudflare\.com\/(?:[a-z0-9][a-z0-9._-]*\/){1,5}$/i;
-const changelogLink = /^https:\/\/developers\.cloudflare\.com\/changelog\/post\/[a-z0-9][a-z0-9-]*\/$/;
+// Changelog slugs preserve case and include identifiers and versions such as v4.1.
+const changelogLink = /^https:\/\/developers\.cloudflare\.com\/changelog\/post\/[a-zA-Z0-9][\w-]*(?:\.[a-zA-Z0-9][\w-]*)*\/$/;
 const changelogDate = /^[A-Z][a-z]{2} \d{1,2}, \d{4}$/;
 export const cleanText = (text: string) => toPlainText(text).replace(HIDDEN, "").replace(/\s+/g, " ").trim();
 

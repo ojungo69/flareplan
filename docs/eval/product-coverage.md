@@ -107,6 +107,21 @@ reasoning, the percentage of supported Cloudflare products or an advantage over 
 
 ## From a lead to evidence
 
+### Changelog link formats
+
+The Cloudflare Changelog changed during the December 14, 2026 release check. At 16:07 UTC,
+v0.10.0 flagged a partial read. Its link parser skipped the new
+[Workers AI post](https://developers.cloudflare.com/changelog/post/2026-12-14-deepseek-v4.1-flash-1214-workers-ai/)
+because the URL contained `v4.1`. Replaying the same front page with v0.10.1 read all 25 entries
+and surfaced that post. The reader still reports skipped entries and an incomplete read for a
+page that mixes valid and malformed URLs.
+
+We also tested one synthetic heading per Changelog post URL in the
+[documentation sitemap](https://developers.cloudflare.com/sitemap-0.xml). Of 1,620 paths, the old
+parser missed 40 with dots, 28 with uppercase letters and one with an underscore. The new parser
+preserved all 1,620 URLs exactly. This tested the URL format only. Online research still reports
+the number of entries actually read in each request.
+
 ### Short product names in update requests
 
 On December 14, 2026 at 13:37 UTC, we compared `recommend` in v0.9.0 and the v0.10.0

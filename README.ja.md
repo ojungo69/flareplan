@@ -20,37 +20,37 @@
 
 macOSまたはLinux（glibc）で、使っているエージェントのコマンドを**1つだけ**実行します。
 Gitとインターネット接続が必要です。Node.jsの事前インストール、Cloudflareへのログイン、MCPの個別設定は不要です。
-[配布元とコード](https://github.com/ojungo69/flareplan/tree/v0.10.0/plugin)を確認してください。Grokのコマンドは信頼の承認を含みます。
+[配布元とコード](https://github.com/ojungo69/flareplan/tree/v0.10.1/plugin)を確認してください。Grokのコマンドは信頼の承認を含みます。
 導入済みの場合は、先に[旧版やローカル版からの切り替え](docs/mcp-clients.md#switch-installations)を確認してください。
 
 **Codex**
 
 ```sh
-codex plugin marketplace add ojungo69/flareplan@v0.10.0 && codex plugin add flareplan@flareplan
+codex plugin marketplace add ojungo69/flareplan@v0.10.1 && codex plugin add flareplan@flareplan
 ```
 
 **Claude Code**
 
 ```sh
-claude plugin install flareplan --marketplace 'https://github.com/ojungo69/flareplan.git#v0.10.0'
+claude plugin install flareplan --marketplace 'https://github.com/ojungo69/flareplan.git#v0.10.1'
 ```
 
 **Grok Build**
 
 ```sh
-grok plugin install 'ojungo69/flareplan@v0.10.0#plugin' --trust
+grok plugin install 'ojungo69/flareplan@v0.10.1#plugin' --trust
 ```
 
 **Antigravity CLI**
 
 ```sh
-agy plugin install https://github.com/ojungo69/flareplan/tree/v0.10.0/plugin
+agy plugin install https://github.com/ojungo69/flareplan/tree/v0.10.1/plugin
 ```
 
 **Oh My Pi（OMP）**
 
 ```sh
-omp plugin marketplace add https://raw.githubusercontent.com/ojungo69/flareplan/v0.10.0/.omp-plugin/marketplace.json && omp plugin install flareplan@flareplan
+omp plugin marketplace add https://raw.githubusercontent.com/ojungo69/flareplan/v0.10.1/.omp-plugin/marketplace.json && omp plugin install flareplan@flareplan
 ```
 
 新しいセッションを開き、上の例に「**FlarePlanで調べて**」を添えて依頼してください。
@@ -64,7 +64,7 @@ OMPでスキルだけが見えるときは、接続完了後に `/mcp test flare
 ## プロジェクトを指定する場合とCLIを使う場合
 
 ほかのMCPクライアントで公開情報を調べるには、Node.js 22.18以降で[単体のMCPサーバー](docs/mcp-clients.md#standalone-mcp-server)を使えます。
-[GitHubリリース](https://github.com/ojungo69/flareplan/releases/tag/v0.10.0)の `flareplan-0.10.0.mjs` を `SHA256SUMS` で照合してから登録します。
+[GitHubリリース](https://github.com/ojungo69/flareplan/releases/tag/v0.10.1)の `flareplan-0.10.1.mjs` を `SHA256SUMS` で照合してから登録します。
 CLIや特定のプロジェクトの読み取りには、[ソース版](docs/mcp-clients.md#install-from-a-source-tag)を使います。
 
 <details>
@@ -73,7 +73,7 @@ CLIや特定のプロジェクトの読み取りには、[ソース版](docs/mcp
 Node.js 22.18以降とpnpm 12.28.0を使います。最後のコマンドは同梱の資料で比較します。プロジェクトの指定もAPIキーも不要です。
 
 ```sh
-git clone --depth 1 --branch v0.10.0 https://github.com/ojungo69/flareplan.git
+git clone --depth 1 --branch v0.10.1 https://github.com/ojungo69/flareplan.git
 cd flareplan
 pnpm install --frozen-lockfile
 node src/cli.ts recommend \
@@ -323,7 +323,7 @@ flareplan report --format html > report.html             # JavaScript の無い 
 
 ```json
 {
-  "flareplan": "0.10.0",
+  "flareplan": "0.10.1",
   "schema_version": 1,
   "command": "check",
   "ok": true,

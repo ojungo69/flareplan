@@ -8,37 +8,37 @@ the official workers-sdk repository. Search phrases and project code stay local.
 
 Use the command for your agent on macOS or Linux. The commands pin a GitHub release. You don't need
 to install a runtime or package manager, configure an MCP server, or give FlarePlan any credentials.
-Review [the files you will install](https://github.com/ojungo69/flareplan/tree/v0.10.0/plugin)
+Review [the files you will install](https://github.com/ojungo69/flareplan/tree/v0.10.1/plugin)
 first. Grok's `--trust` approves that source.
 
 **Codex**
 
 ```sh
-codex plugin marketplace add ojungo69/flareplan@v0.10.0 && codex plugin add flareplan@flareplan
+codex plugin marketplace add ojungo69/flareplan@v0.10.1 && codex plugin add flareplan@flareplan
 ```
 
 **Claude Code**
 
 ```sh
-claude plugin install flareplan --marketplace 'https://github.com/ojungo69/flareplan.git#v0.10.0'
+claude plugin install flareplan --marketplace 'https://github.com/ojungo69/flareplan.git#v0.10.1'
 ```
 
 **Grok Build**
 
 ```sh
-grok plugin install 'ojungo69/flareplan@v0.10.0#plugin' --trust
+grok plugin install 'ojungo69/flareplan@v0.10.1#plugin' --trust
 ```
 
 **Antigravity CLI**
 
 ```sh
-agy plugin install https://github.com/ojungo69/flareplan/tree/v0.10.0/plugin
+agy plugin install https://github.com/ojungo69/flareplan/tree/v0.10.1/plugin
 ```
 
 **Oh My Pi (OMP)**
 
 ```sh
-omp plugin marketplace add https://raw.githubusercontent.com/ojungo69/flareplan/v0.10.0/.omp-plugin/marketplace.json && omp plugin install flareplan@flareplan
+omp plugin marketplace add https://raw.githubusercontent.com/ojungo69/flareplan/v0.10.1/.omp-plugin/marketplace.json && omp plugin install flareplan@flareplan
 ```
 
 Start a new session in a trusted workspace. Ask, “Use FlarePlan to compare D1 and KV for a booking
@@ -55,11 +55,11 @@ Linux on arm64 and x64 with `sh`, `curl` (7.66+), `tar` with gzip, and `sha256su
 in the standard system directories. Native Windows users can [prepare a local copy](#install-from-a-source-tag)
 or [register the standalone server](#standalone-mcp-server). The shell commands here assume macOS or Linux.
 
-On first use the host runs [the launcher](https://github.com/ojungo69/flareplan/blob/v0.10.0/plugin/scripts/start-mcp).
+On first use the host runs [the launcher](https://github.com/ojungo69/flareplan/blob/v0.10.1/plugin/scripts/start-mcp).
 It downloads the standalone MCP server from the tagged GitHub release (including GitHub's release asset
 host) and the official Node.js 24.24.0 archive for this computer from `nodejs.org`. Allow about
 57–62 MB of downloads and up to 250 MB of free disk space for setup. The launcher verifies the
-server, archive and extracted executable against the [digests in the installed plugin](https://github.com/ojungo69/flareplan/blob/v0.10.0/plugin/release.txt).
+server, archive and extracted executable against the [digests in the installed plugin](https://github.com/ojungo69/flareplan/blob/v0.10.1/plugin/release.txt).
 It extracts only the runtime executable and leaves your PATH unchanged.
 
 Clients with the same home directory share `~/.cache/flareplan`. Use real directories for both
@@ -115,10 +115,10 @@ other MCP clients. You can skip them after a normal plugin install.
 ## Standalone MCP server
 
 For a stdio client that needs only public research, use Node.js 22.18 or later. Download
-[`flareplan-0.10.0.mjs`](https://github.com/ojungo69/flareplan/releases/download/v0.10.0/flareplan-0.10.0.mjs)
-and [`SHA256SUMS`](https://github.com/ojungo69/flareplan/releases/download/v0.10.0/SHA256SUMS)
+[`flareplan-0.10.1.mjs`](https://github.com/ojungo69/flareplan/releases/download/v0.10.1/flareplan-0.10.1.mjs)
+and [`SHA256SUMS`](https://github.com/ojungo69/flareplan/releases/download/v0.10.1/SHA256SUMS)
 into a new, empty directory outside your project. Check that the checksum file lists just this
-server and matches the `server 0.10.0` digest in the [tagged plugin](https://github.com/ojungo69/flareplan/blob/v0.10.0/plugin/release.txt).
+server and matches the `server 0.10.1` digest in the [tagged plugin](https://github.com/ojungo69/flareplan/blob/v0.10.1/plugin/release.txt).
 Then verify the download in that directory. Stop if either check fails.
 
 ```sh
@@ -129,7 +129,7 @@ else
 fi
 ```
 
-The client runs `node flareplan-0.10.0.mjs` over stdio. Use `node` as the command and the absolute
+The client runs `node flareplan-0.10.1.mjs` over stdio. Use `node` as the command and the absolute
 path to the verified file as the only argument. If your client uses `mcpServers`, replace the
 example path with the actual file location.
 
@@ -138,7 +138,7 @@ example path with the actual file location.
   "mcpServers": {
     "flareplan": {
       "command": "node",
-      "args": ["/absolute/path/to/flareplan-0.10.0.mjs"]
+      "args": ["/absolute/path/to/flareplan-0.10.1.mjs"]
     }
   }
 }
@@ -150,10 +150,10 @@ use, project work or the CLI, use the source checkout below.
 ## Install from a source tag
 
 Use Node.js 22.18 or later and pnpm 12.28.0. Clone the
-[release tag](https://github.com/ojungo69/flareplan/releases/tag/v0.10.0) and install its dependencies.
+[release tag](https://github.com/ojungo69/flareplan/releases/tag/v0.10.1) and install its dependencies.
 
 ```sh
-git clone --depth 1 --branch v0.10.0 https://github.com/ojungo69/flareplan.git
+git clone --depth 1 --branch v0.10.1 https://github.com/ojungo69/flareplan.git
 cd flareplan
 pnpm install --frozen-lockfile
 ```

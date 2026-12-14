@@ -24,37 +24,37 @@ FlarePlan is an independent open-source project.
 
 On macOS or glibc-based Linux, choose **one** command for your agent. You'll need Git and an internet
 connection. No Node.js setup, Cloudflare login or separate MCP configuration is required.
-Review the [plugin source](https://github.com/ojungo69/flareplan/tree/v0.10.0/plugin) first. The Grok command grants trust.
+Review the [plugin source](https://github.com/ojungo69/flareplan/tree/v0.10.1/plugin) first. The Grok command grants trust.
 Already installed? [Switch versions or select a local copy](docs/mcp-clients.md#switch-installations).
 
 **Codex**
 
 ```sh
-codex plugin marketplace add ojungo69/flareplan@v0.10.0 && codex plugin add flareplan@flareplan
+codex plugin marketplace add ojungo69/flareplan@v0.10.1 && codex plugin add flareplan@flareplan
 ```
 
 **Claude Code**
 
 ```sh
-claude plugin install flareplan --marketplace 'https://github.com/ojungo69/flareplan.git#v0.10.0'
+claude plugin install flareplan --marketplace 'https://github.com/ojungo69/flareplan.git#v0.10.1'
 ```
 
 **Grok Build**
 
 ```sh
-grok plugin install 'ojungo69/flareplan@v0.10.0#plugin' --trust
+grok plugin install 'ojungo69/flareplan@v0.10.1#plugin' --trust
 ```
 
 **Antigravity CLI**
 
 ```sh
-agy plugin install https://github.com/ojungo69/flareplan/tree/v0.10.0/plugin
+agy plugin install https://github.com/ojungo69/flareplan/tree/v0.10.1/plugin
 ```
 
 **Oh My Pi (OMP)**
 
 ```sh
-omp plugin marketplace add https://raw.githubusercontent.com/ojungo69/flareplan/v0.10.0/.omp-plugin/marketplace.json && omp plugin install flareplan@flareplan
+omp plugin marketplace add https://raw.githubusercontent.com/ojungo69/flareplan/v0.10.1/.omp-plugin/marketplace.json && omp plugin install flareplan@flareplan
 ```
 
 Start a fresh session and ask your agent to **use FlarePlan** for the example above. Tell it which
@@ -67,7 +67,7 @@ across clients. It has no project directory or account access. [Supported system
 ## Optional project access and CLI
 
 For public research in another client, [register the standalone MCP server](docs/mcp-clients.md#standalone-mcp-server) with Node.js 22.18 or later.
-Verify `flareplan-0.10.0.mjs` against `SHA256SUMS` from the [GitHub release](https://github.com/ojungo69/flareplan/releases/tag/v0.10.0) first.
+Verify `flareplan-0.10.1.mjs` against `SHA256SUMS` from the [GitHub release](https://github.com/ojungo69/flareplan/releases/tag/v0.10.1) first.
 For the CLI or read-only access to one project, [use the source tag](docs/mcp-clients.md#install-from-a-source-tag).
 
 <details>
@@ -77,7 +77,7 @@ Use Node.js 22.18 or later and pnpm 12.28.0. The last command compares the bundl
 It needs no project files or API key.
 
 ```sh
-git clone --depth 1 --branch v0.10.0 https://github.com/ojungo69/flareplan.git
+git clone --depth 1 --branch v0.10.1 https://github.com/ojungo69/flareplan.git
 cd flareplan
 pnpm install --frozen-lockfile
 node src/cli.ts recommend \
@@ -405,7 +405,7 @@ shortened to one of its six results and one of its four Actions:
 
 ```json
 {
-  "flareplan": "0.10.0",
+  "flareplan": "0.10.1",
   "schema_version": 1,
   "command": "check",
   "ok": true,
