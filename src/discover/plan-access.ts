@@ -1,4 +1,4 @@
-import { readFileSync } from "node:fs";
+import { catalogFile } from "../core/catalog-file.ts";
 import * as z from "zod";
 import { SfId } from "../core/schema/common.ts";
 import type { SourceFact } from "../core/schema/records.ts";
@@ -28,7 +28,7 @@ type PlanAccess = {
 };
 
 const catalog = new Map(Object.entries(z.record(z.string(), Access).parse(
-  JSON.parse(readFileSync(new URL("../../catalog/plan-access.json", import.meta.url), "utf8")),
+  catalogFile("plan-access.json"),
 )));
 
 function terms(slug: string, capabilities?: ReadonlySet<string>) {

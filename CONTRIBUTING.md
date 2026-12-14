@@ -150,12 +150,22 @@ comment, issue or pull request.
    listed in `test/version.test.ts`. The test compares every distribution with the CLI. Both READMEs show a real envelope with the version in it: `test/readme-example.test.ts` fails until the new
    output is copied into them. In `CHANGELOG.md`, turn `Unreleased` into that version with today's date, and update
    the links at its end: `[Unreleased]` compares `v<version>...HEAD`, and a new `[<version>]` line compares
-   `v<previous version>...v<version>`. Open a pull request and merge it once it meets the merge criteria.
+   `v<previous version>...v<version>`. Update all four GitHub install commands in both READMEs,
+   `plugin/README.md` and `docs/mcp-clients.md`.
+   Run `node scripts/build-plugin.mjs /path/to/new-file.mjs` after the frozen install. Put the printed
+   SHA-256 and version on the first line of `plugin/release.txt`. Check a clean rebuild using a different
+   output path and `--check plugin/release.txt`. Keep the released pin unchanged during ordinary development.
+   To update the private runtime, verify the official Node.js `SHASUMS256.txt` signature with an
+   [active release key](https://github.com/nodejs/release-keys), verify each archive, then record the
+   archive and extracted `bin/node` SHA-256 digests in platform order. Test each target on a minimal system.
+   Open a pull request and merge it once it meets the merge criteria.
 2. Wait until CI is green on the merged commit on `main`, then tag it and push the tag: `git tag v<version> <commit>`,
    then `git push origin v<version>`. The Release workflow (`.github/workflows/release.yml`) checks that the tag
    names the version in `package.json`, sits on `main` and has a successful CI run, tests and packs the package, and
    stages it on npm. A staged version is not public yet.
-3. Verify the tag against the reviewed commit, the release run and the contents of its `package` artifact.
+3. Verify the tag against the reviewed commit, the release run and the contents of its `package`
+   and `plugin-server` artifacts. Compare the standalone `flareplan-<version>.mjs` with both the pin
+   and an independent clean build. The release workflow checks this pin before npm staging.
    In a new directory containing only the tested `flareplan-<version>.tgz` from that artifact, generate
    the checksum file. Run the command in that directory so the entry names the tarball without a path.
 
@@ -168,8 +178,9 @@ comment, issue or pull request.
    ```
 
 4. Create a GitHub release from the corresponding section of `CHANGELOG.md`. Include the tagged checkout
-   instructions. Attach both the tested tarball and `SHA256SUMS`, then [download and verify the public
-   files](docs/mcp-clients.md#download-and-verify). Users can install from GitHub immediately.
+   instructions. Attach the tested tarball, its `SHA256SUMS` and the standalone server with its exact
+   versioned filename. [Download and verify the public files](docs/mcp-clients.md#download-and-verify).
+   Install each tagged plugin in a fresh profile with no runtime on PATH and verify the public tools.
    The npm registry is a separate distribution channel.
 
 ### Optional npm publication

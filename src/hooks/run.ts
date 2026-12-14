@@ -144,9 +144,11 @@ function isEntryPoint(): boolean {
   }
 }
 
-if (isEntryPoint()) {
+export async function runFromStdin(): Promise<void> {
   const out = await hook(process.stdin, { now: new Date().toISOString(), deadlineMs: DEADLINE_MS - performance.now() });
   // The deadline has already signaled any active parser before this process exits.
   if (out === "") process.exit(0);
   else process.stdout.write(out, () => process.exit(0));
 }
+
+if (isEntryPoint()) await runFromStdin();

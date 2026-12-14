@@ -1,8 +1,8 @@
 {
   "mcpServers": {
     "flareplan": {
-      "command": "flareplan-mcp",
-      "args": ["--allow-network"]
+      "command": "sh",
+      "args": ["${CLAUDE_PLUGIN_ROOT}/scripts/start-mcp"]
     }
   }
 }

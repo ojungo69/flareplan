@@ -1,6 +1,7 @@
 {
   "name": "flareplan",
-  "version": "0.7.0",
+  "icon": "./assets/logo.png",
+  "version": "0.8.0",
   "description": "Compare Cloudflare services against project requirements using current evidence and track changes to the decision",
   "author": {
     "name": "The FlarePlan authors"
@@ -15,14 +16,15 @@
     "adr",
     "design-decisions"
   ],
-  "hooks": "./hooks/claude.json",
   "network": {
     "hosts": [
+      "github.com",
+      "release-assets.githubusercontent.com",
+      "nodejs.org",
       "developers.cloudflare.com",
       "www.cloudflare.com",
       "blog.cloudflare.com",
-      "raw.githubusercontent.com",
-      "api.cloudflare.com"
+      "raw.githubusercontent.com"
     ]
   }
 }

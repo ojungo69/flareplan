@@ -7,6 +7,19 @@ const ROOT = fileURLToPath(new URL("../../", import.meta.url));
 const doc = (file: string) => readFileSync(new URL(`../../${file}`, import.meta.url), "utf8");
 const { version } = JSON.parse(doc("package.json"));
 
+it.each(["README.md", "README.ja.md", "plugin/README.md", "docs/mcp-clients.md"])(
+  "offers a direct, versioned install for every agent before local setup in %s", file => {
+    const body = doc(file);
+    const first = body.split(/(?:pnpm dlx|node plugin\/prepare|npm install|pnpm install)/, 1)[0]!;
+    const repo = "ojungo69/flareplan";
+    const git = "https://github.com/" + repo;
+    expect(first).toContain("codex plugin marketplace add " + repo + "@v" + version + " && codex plugin add flareplan@flareplan");
+    expect(first).toContain("claude plugin install flareplan --marketplace '" + git + ".git#v" + version + "'");
+    expect(first).toContain("grok plugin install '" + repo + "@v" + version + "#plugin' --trust");
+    expect(first).toContain("agy plugin install " + git + "/tree/v" + version + "/plugin");
+  },
+);
+
 it("publishes the same checksum file that the installation instructions read", () => {
   const steps = doc("CONTRIBUTING.md");
   const install = doc("docs/mcp-clients.md");
@@ -14,6 +27,20 @@ it("publishes the same checksum file that the installation instructions read", (
     expect(steps).toContain(tool + " flareplan-*.tgz > SHA256SUMS");
     expect(install).toContain(tool + " -c SHA256SUMS");
   }
+});
+
+it("shows how to replace the old marketplace before registering a same-name local copy", () => {
+  const guide = doc("docs/mcp-clients.md");
+  const section = guide.split("### Switch installations")[1]?.split("\n## ")[0] ?? "";
+  for (const command of [
+    "codex plugin remove flareplan@flareplan", "codex plugin marketplace remove flareplan",
+    "claude plugin uninstall flareplan@flareplan --keep-data", "claude plugin marketplace remove flareplan --scope user",
+    "grok plugin uninstall flareplan --keep-data", "agy plugin uninstall flareplan",
+  ]) expect(section).toContain(command);
+  expect(guide.split("## Register the native plugin")[1]).toContain("#switch-installations");
+  const local = doc("plugin/README.md");
+  expect(local).toContain("#switch-installations");
+  expect(local.split("## Optional Claude Code hooks")[1]).toContain('export PATH="$PWD/plugin/scripts:$PATH"');
 });
 
 it.each(["README.md", "README.ja.md", "docs/mcp-clients.md"])("pins package manager examples to the same GitHub asset in %s", file => {
@@ -32,7 +59,7 @@ const reviewPaths = (file: string) => [...doc(file).matchAll(/flareplan review (
 // root, where `proposal new` writes the scaffold under .flareplan/inputs/proposals/. A path without .flareplan/ fails
 // with E_NOT_FOUND (found by running the published package as a new user).
 describe("the proposal path the docs give review", () => {
-  it.each(["plugin/skills/flareplan/SKILL.md", "README.md", "README.ja.md"])("is the one proposal new writes, in %s", (file) => {
+  it.each(["plugin/skills/flareplan/SKILL.md", "plugin/skills/flareplan/references/project.md", "README.md", "README.ja.md"])("is the one proposal new writes, in %s", (file) => {
     const paths = reviewPaths(file);
     expect(paths.length).toBeGreaterThan(0);
     for (const p of paths) expect(p).toMatch(/^\.flareplan\/inputs\/proposals\/[^/]+\.json$/);

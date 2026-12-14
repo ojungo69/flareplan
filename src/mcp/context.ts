@@ -1,7 +1,7 @@
 import { realpath, stat } from "node:fs/promises";
 import { resolve } from "node:path";
 import type { CallToolResult } from "@modelcontextprotocol/server";
-import { main } from "../cli.ts";
+import { main } from "../main.ts";
 import { httpFetcher } from "../collect/sources/fetcher.ts";
 import { type Command, type CommandContext, type CommandOutput, runCommand } from "../commands/context.ts";
 import { FlareplanError } from "../core/errors.ts";

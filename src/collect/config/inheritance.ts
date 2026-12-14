@@ -1,4 +1,4 @@
-import { readFileSync } from "node:fs";
+import { catalogFile } from "../../core/catalog-file.ts";
 import { InheritanceTable } from "../../core/schema/config.ts";
 
 let cached: InheritanceTable | undefined;
@@ -10,6 +10,6 @@ let cached: InheritanceTable | undefined;
  * no repo argument; upgrade by passing the repo and regenerating in memory when a project needs its own wrangler version.
  */
 export function loadInheritanceTable(): InheritanceTable {
-  cached ??= InheritanceTable.parse(JSON.parse(readFileSync(new URL("../../../catalog/wrangler-keys.json", import.meta.url), "utf8")));
+  cached ??= InheritanceTable.parse(catalogFile("wrangler-keys.json"));
   return cached;
 }

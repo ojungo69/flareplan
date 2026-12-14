@@ -1,4 +1,4 @@
-import { readFileSync } from "node:fs";
+import { catalogFile } from "../core/catalog-file.ts";
 import * as z from "zod";
 import { requestedText } from "./lexicon.ts";
 import { productHomeUrl } from "./product-id.ts";
@@ -20,7 +20,7 @@ const compact = (s: string) => s.replaceAll(/\s+/g, "");
 type Match = { term: string; score: number };
 
 function termsIndex() {
-  const source = Terms.parse(JSON.parse(readFileSync(new URL("../../catalog/workload-terms.json", import.meta.url), "utf8")));
+  const source = Terms.parse(catalogFile("workload-terms.json"));
   const frequency = new Map<string, number>();
   const rows = Object.entries(source).map(([id, { en, ja }]) => {
     const phrases = [...en, ...ja].map(term => {

@@ -1,4 +1,4 @@
-# FlarePlan
+# <img src="plugin/assets/logo.svg" width="40" height="40" align="absmiddle" alt=""> FlarePlan
 
 [English](README.md) · [日本語](README.ja.md) · [リリース](https://github.com/ojungo69/flareplan/releases) · [Apache 2.0](LICENSE)
 
@@ -16,12 +16,51 @@
 | 社内資料を検索 | [AI Search](https://developers.cloudflare.com/ai-search/)を別の候補として検討します。対象資料と閲覧権限の確認が必要です。 |
 | 採用を決める | AI Gateway単独では検索結果を取得できません。2つの検索を分けて比較すると、公開Web検索に残る本番導入の制約が分かります。 |
 
-## 試してみる
+## プラグインを追加する
+
+macOSまたはLinuxで、使っているエージェントのコマンドを**1つだけ**実行します。
+Node.js、npm、Bunの事前インストールも、CloudflareへのログインやMCPの個別設定も不要です。
+[配布元とコード](https://github.com/ojungo69/flareplan/tree/v0.8.0/plugin)を確認してから追加してください。Grokのコマンドは信頼の承認を含みます。
+
+**Codex**
+
+```sh
+codex plugin marketplace add ojungo69/flareplan@v0.8.0 && codex plugin add flareplan@flareplan
+```
+
+**Claude Code**
+
+```sh
+claude plugin install flareplan --marketplace 'https://github.com/ojungo69/flareplan.git#v0.8.0'
+```
+
+**Grok Build**
+
+```sh
+grok plugin install 'ojungo69/flareplan@v0.8.0#plugin' --trust
+```
+
+**Antigravity CLI**
+
+```sh
+agy plugin install https://github.com/ojungo69/flareplan/tree/v0.8.0/plugin
+```
+
+既に導入済みの場合は、[旧版やローカル版からの切り替え](docs/mcp-clients.md#switch-installations)を先に確認してください。
+新しいセッションを開き、上の例に「**FlarePlanで調べて**」を添えて依頼してください。
+利用中の製品と分かっているプランを伝えると、新しい発表も含めて比較できます。
+
+初回はGitHubとnodejs.orgからサーバーと専用のNode.jsを自動取得します。合計約57〜62 MBです。
+プラグインに記録したSHA-256と照合し、2回目からはほかのエージェントでも再利用します。
+既定ではプロジェクトもアカウントも読みません。[対応環境・キャッシュ・更新](docs/mcp-clients.md#add-the-plugin)
+
+<details>
+<summary><strong>同じ例をターミナルで試す</strong></summary>
 
 Node.js 22.18以降とpnpmがあれば、以下のコマンドで上の例を試せます。GitHubから指定バージョンを取得し、同梱の資料で比較します。Cloudflareへのログイン、APIキー、プロジェクトの指定は不要です。
 
 ```sh
-asset="https://github.com/ojungo69/flareplan/releases/download/v0.7.0/flareplan-0.7.0.tgz"
+asset="https://github.com/ojungo69/flareplan/releases/download/v0.8.0/flareplan-0.8.0.tgz"
 pnpm dlx --package="$asset" flareplan recommend \
   --query "公開ウェブを検索し、社内の非公開資料も検索したい。" \
   --roles "live web search,managed retrieval" --current ai-gateway \
@@ -34,7 +73,7 @@ pnpm dlx --package="$asset" flareplan recommend \
 **Bun** ならNode.jsをインストールせずに実行できます。
 
 ```sh
-asset="https://github.com/ojungo69/flareplan/releases/download/v0.7.0/flareplan-0.7.0.tgz"
+asset="https://github.com/ojungo69/flareplan/releases/download/v0.8.0/flareplan-0.8.0.tgz"
 bunx --bun --ignore-scripts --package "$asset" flareplan recommend \
   --query "公開ウェブを検索し、社内の非公開資料も検索したい。" \
   --roles "live web search,managed retrieval" --current ai-gateway \
@@ -44,7 +83,7 @@ bunx --bun --ignore-scripts --package "$asset" flareplan recommend \
 **Yarn 4**
 
 ```sh
-asset="https://github.com/ojungo69/flareplan/releases/download/v0.7.0/flareplan-0.7.0.tgz"
+asset="https://github.com/ojungo69/flareplan/releases/download/v0.8.0/flareplan-0.8.0.tgz"
 YARN_ENABLE_SCRIPTS=false yarn dlx -p "flareplan@$asset" flareplan recommend \
   --query "公開ウェブを検索し、社内の非公開資料も検索したい。" \
   --roles "live web search,managed retrieval" --current ai-gateway \
@@ -54,7 +93,7 @@ YARN_ENABLE_SCRIPTS=false yarn dlx -p "flareplan@$asset" flareplan recommend \
 **npm** はダウンロードしたファイルから導入できます。空のフォルダに[リリースをダウンロードして照合](docs/mcp-clients.md#install-a-release-archive)した後、次のコマンドを実行してください。
 
 ```sh
-npm install --ignore-scripts --prefix . ./flareplan-0.7.0.tgz
+npm install --ignore-scripts --prefix . ./flareplan-0.8.0.tgz
 ./node_modules/.bin/flareplan recommend \
   --query "公開ウェブを検索し、社内の非公開資料も検索したい。" \
   --roles "live web search,managed retrieval" --current ai-gateway \
@@ -65,9 +104,11 @@ npm install --ignore-scripts --prefix . ./flareplan-0.7.0.tgz
 
 `needs_input` は確認事項が残っている状態です。`--allow-needs` はその表示を維持して正常終了させます。最新の公開情報を調べるには `--offline` を `--archive` に置き換えてください。`--json` を付けると、引用、比較理由、候補ごとに残る確認事項も読めます。
 
-## インストール
+</details>
 
-プラグインを使い続ける場合は、保存場所を決めてランタイムを導入します。[配布パッケージからの導入](docs/mcp-clients.md#install-a-release-archive)はnpm、pnpm、Bun、Yarnに対応しています。`flareplan-plugin` がクライアント用のコピーを作成します。ほかのstdio対応クライアントは[MCPの直接登録](docs/mcp-clients.md#manual-mcp-registration)も利用できます。
+## プロジェクトを指定する場合とCLIを使う場合
+
+特定のプロジェクトを読ませたい場合は、ローカルに専用のコピーを用意します。[配布パッケージからの導入](docs/mcp-clients.md#install-a-release-archive)はnpm、pnpm、Bun、Yarnに対応しています。`flareplan-plugin` がクライアント用のコピーを作成します。ほかのstdio対応クライアントは[MCPの直接登録](docs/mcp-clients.md#manual-mcp-registration)も利用できます。
 
 <details>
 <summary><strong>ソースからNode.jsとpnpmで導入する</strong></summary>
@@ -75,7 +116,7 @@ npm install --ignore-scripts --prefix . ./flareplan-0.7.0.tgz
 Node.js 22.18以降とpnpm 12.28.0を使います。初期設定では公開情報のみを調べます。
 
 ```sh
-git clone --depth 1 --branch v0.7.0 https://github.com/ojungo69/flareplan.git
+git clone --depth 1 --branch v0.8.0 https://github.com/ojungo69/flareplan.git
 cd flareplan
 pnpm install --frozen-lockfile
 PLUGIN_PACKAGE="$PWD/.local-plugins"
@@ -91,8 +132,6 @@ node plugin/prepare.mjs "$PLUGIN_PACKAGE" --advice-repo /absolute/path/to/projec
 
 この場合も使えるツールは3つです。プロジェクトの書き換え、対象コードの実行、アカウントへの接続はできません。生成したフォルダには指定した場所が記録されるので、公開しないでください。
 
-</details>
-
 同じターミナルで使うクライアントの行を実行すると、`PLUGIN_PACKAGE` に指定したプラグインが登録されます。その後、新しいセッションを開いてください。
 
 | クライアント | プラグインの登録 |
@@ -103,6 +142,8 @@ node plugin/prepare.mjs "$PLUGIN_PACKAGE" --advice-repo /absolute/path/to/projec
 | Antigravity CLI | `agy plugin install "$PLUGIN_PACKAGE/plugin"` |
 
 Grokのコマンドは生成先を信頼済みとして登録します。元のランタイムを移動せず、ローカルのパスが入った生成物は非公開にしてください。[クライアントごとの設定、更新と任意のフック](docs/mcp-clients.md)
+
+</details>
 
 ## 要件からサービスを探す
 
@@ -297,7 +338,7 @@ flareplan report --format html > report.html             # JavaScript の無い 
 
 ```json
 {
-  "flareplan": "0.7.0",
+  "flareplan": "0.8.0",
   "schema_version": 1,
   "command": "check",
   "ok": true,

@@ -63,6 +63,15 @@ jobs:
       - run: pnpm typecheck
       - name: npm package (pack, install, run)
         run: pnpm test:pack
+      - name: verify the public MCP server against the installed plugin
+        run: |
+          node scripts/build-plugin.mjs "$RUNNER_TEMP/flareplan-${GITHUB_REF_NAME#v}.mjs" --check plugin/release.txt
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: plugin-server
+          path: ${{ runner.temp }}/flareplan-*.mjs
+          if-no-files-found: error
+          retention-days: 7
       - name: pack the tarball to stage
         id: pack
         run: |

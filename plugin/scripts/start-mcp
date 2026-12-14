@@ -1,0 +1,124 @@
+#!/bin/sh
+# The host supplies this script's absolute path, including when it copied only plugin/.
+set -eu
+umask 077
+PATH=/usr/bin:/bin
+export PATH
+unset CDPATH TAR_OPTIONS OPENSSL_CONF OPENSSL_MODULES
+
+fail() { echo "FlarePlan: $1" >&2; exit 1; }
+[ "$#" -eq 0 ] || fail "The public plugin takes no arguments."
+case "$0" in /*) ;; *) fail "Update your client to resolve the installed plugin path." ;; esac
+case "${HOME:-}" in /*) ;; *) fail "A private home directory is required." ;; esac
+cd /
+
+case "$(uname -s)-$(uname -m)" in
+  Darwin-arm64) platform=darwin-arm64 ;;
+  Darwin-x86_64) platform=darwin-x64 ;;
+  Linux-aarch64|Linux-arm64) platform=linux-arm64 ;;
+  Linux-x86_64) platform=linux-x64 ;;
+  *) fail "Use the manual MCP setup on this platform." ;;
+esac
+
+while read -r key first second; do
+  case "$key" in
+    server) version=$first; app_hash=$second ;;
+    node) node_version=$first ;;
+    "$platform") archive_hash=$first; node_hash=$second ;;
+  esac
+done < "${0%/*}/../release.txt"
+app=flareplan-$version.mjs
+node=node-v$node_version-$platform
+
+cache=$HOME/.cache/flareplan
+# Both macOS sh and Debian dash support the ownership check.
+# shellcheck disable=SC3067
+if [ -L "$HOME/.cache" ] || [ -L "$cache" ] || ! mkdir -p "$cache" 2>/dev/null ||
+   [ ! -O "$cache" ] || ! chmod 700 "$cache" || ! cd "$cache"; then
+  fail "Cannot open a private plugin cache."
+fi
+
+verified() {
+  [ ! -L "$1" ] && [ -f "$1" ] || return 1
+  if command -v sha256sum >/dev/null; then
+    digest=$(sha256sum < "$1") || return 1
+  else
+    digest=$(openssl dgst -sha256 -r < "$1") || return 1
+  fi
+  [ "${digest%% *}" = "$2" ]
+}
+
+# A host may stop the launcher at its startup deadline while curl is still writing.
+# Copy the largest prefix into a new file. Renaming it would leave two writers on one inode.
+prefix=.setup-$node
+previous_downloads() {
+  largest=0
+  for prior in "$prefix".*.????????; do
+    [ -d "$prior" ] && [ ! -L "$prior" ] && [ "$prior" != "${1:-}" ] || continue
+    owner=${prior#"$prefix".}
+    owner=${owner%.*}
+    case "$owner" in ''|*[!0-9]*) continue ;; esac
+    if [ "$#" -gt 0 ] && [ -f "$prior/archive" ] && [ ! -L "$prior/archive" ]; then
+      bytes=$(wc -c 2>/dev/null < "$prior/archive") || continue
+      if [ "$bytes" -gt "$largest" ] && [ "$bytes" -le 83886080 ]; then
+        cp "$prior/archive" "$1/prefix" 2>/dev/null || continue
+        mv -f "$1/prefix" "$1/archive"
+        largest=$bytes
+      fi
+    fi
+    if kill -0 "$owner" 2>/dev/null; then continue; fi
+    rm -f "$prior/app" "$prior/node" "$prior/archive" "$prior/prefix"
+    rmdir "$prior" 2>/dev/null || :
+  done
+}
+
+# Only download missing files. On a cold start both transfers share the client's startup window.
+install_files() (
+  tmp=$(mktemp -d "$prefix.$$.XXXXXXXX") || fail "Cannot prepare a private download."
+  keep=true
+  trap 'rm -f "$tmp/app" "$tmp/node" "$tmp/prefix"
+        if ! "$keep" || [ ! -s "$tmp/archive" ]; then rm -f "$tmp/archive"; rmdir "$tmp"; fi' EXIT
+  set --
+  if "$need_app"; then
+    set -- --output "$tmp/app" "https://github.com/ojungo69/flareplan/releases/download/v$version/$app"
+  fi
+  if "$need_node"; then
+    previous_downloads "$tmp"
+    if ! verified "$tmp/archive" "$archive_hash"; then
+      set -- "$@" --continue-at - --output "$tmp/archive" "https://nodejs.org/dist/v$node_version/$node.tar.gz"
+    fi
+  fi
+  if [ "$#" -gt 0 ]; then
+    curl --disable --parallel --fail-early --fail --silent --location --proto '=https' --proto-redir '=https' \
+      --connect-timeout 10 --max-time 120 --max-filesize 83886080 "$@" </dev/null || {
+        # Partial transfers, timeouts, connection loss and termination can resume. Discard refused ranges.
+        case "$?" in 18|28|52|55|56|92|130|137|143) ;; *) keep=false ;; esac
+        fail "Download failed. Check connectivity and restart the plugin."
+      }
+  fi
+  keep=false
+  if "$need_app"; then
+    verified "$tmp/app" "$app_hash" || fail "Server checksum mismatch."
+    mv -f "$tmp/app" "$app"
+  fi
+  if "$need_node"; then
+    verified "$tmp/archive" "$archive_hash" || fail "Runtime archive checksum mismatch."
+    tar -xOzf "$tmp/archive" "$node/bin/node" > "$tmp/node" || fail "Cannot extract the runtime."
+    verified "$tmp/node" "$node_hash" || fail "Runtime checksum mismatch."
+    chmod 700 "$tmp/node"
+    mv -f "$tmp/node" "$node"
+  fi
+)
+
+for file in "$app" "$node"; do
+  if [ -L "$file" ] || { [ -e "$file" ] && [ ! -f "$file" ]; }; then
+    fail "Unexpected plugin cache entry."
+  fi
+done
+need_app=false
+need_node=false
+verified "$app" "$app_hash" || need_app=true
+if [ ! -x "$node" ] || ! verified "$node" "$node_hash"; then need_node=true; fi
+if "$need_app" || "$need_node"; then install_files; fi
+previous_downloads
+exec env -i HOME="$HOME" PATH="$PATH" "$cache/$node" "$cache/$app"
