@@ -25,6 +25,7 @@ it("explains how to select a runtime when only the plugin files were copied", as
     expect(result.status).toBe(127);
     expect(result.stdout).toBe("");
     expect(result.stderr).toContain("complete FlarePlan checkout");
+    expect(result.stderr).not.toMatch(/\b(npm|bun|npx)\b/i);
     expect(result.stderr).not.toContain(base);
   } finally {
     await rm(base, { recursive: true, force: true });

@@ -6,6 +6,23 @@ All notable changes to FlarePlan are recorded here. The format follows
 
 ## [Unreleased]
 
+## [0.9.0] - 2026-12-14
+
+### Changed
+
+- Install directly from GitHub in Codex, Claude Code, Grok Build or Antigravity.
+  For manual public research, the same standalone MCP server is available as
+  `flareplan-0.9.0.mjs`. The release's `SHA256SUMS` covers this file.
+- Keep using the CLI, offline checks, project-specific MCP servers and optional hooks from a
+  [source checkout](docs/mcp-clients.md#install-from-a-source-tag). Use Node.js and pnpm to set it up.
+
+### Removed
+
+- Retire npm distribution, package-manager launchers and Bun support. The release workflow no
+  longer requests publishing credentials, stages a package or builds a package archive.
+  Previous GitHub releases are unchanged. See [switch installations](docs/mcp-clients.md#switch-installations)
+  to move an existing plugin to this version.
+
 ## [0.8.0] - 2026-12-14
 
 ### Added
@@ -533,7 +550,8 @@ The first release.
   `unknown` for account listings older than 7 days in every rule
   (`docs/superpowers/specs/2026-12-10-decisions.md`).
 
-[Unreleased]: https://github.com/ojungo69/flareplan/compare/v0.8.0...HEAD
+[Unreleased]: https://github.com/ojungo69/flareplan/compare/v0.9.0...HEAD
+[0.9.0]: https://github.com/ojungo69/flareplan/compare/v0.8.0...v0.9.0
 [0.8.0]: https://github.com/ojungo69/flareplan/compare/v0.7.0...v0.8.0
 [0.7.0]: https://github.com/ojungo69/flareplan/compare/v0.6.0...v0.7.0
 [0.6.0]: https://github.com/ojungo69/flareplan/compare/v0.5.1...v0.6.0

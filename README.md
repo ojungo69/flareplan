@@ -22,35 +22,35 @@ FlarePlan is an independent open-source project.
 
 ## Add the plugin
 
-Choose **one** command for your agent on macOS or Linux. You don't need to set up Node.js, npm, Bun,
-a Cloudflare account or a separate MCP server. Review the [plugin source](https://github.com/ojungo69/flareplan/tree/v0.8.0/plugin)
-before trusting it. The Grok command grants trust.
+On macOS or glibc-based Linux, choose **one** command for your agent. You'll need Git and an internet
+connection. No Node.js setup, Cloudflare login or separate MCP configuration is required.
+Review the [plugin source](https://github.com/ojungo69/flareplan/tree/v0.9.0/plugin) first. The Grok command grants trust.
+Already installed? [Switch versions or select a local copy](docs/mcp-clients.md#switch-installations).
 
 **Codex**
 
 ```sh
-codex plugin marketplace add ojungo69/flareplan@v0.8.0 && codex plugin add flareplan@flareplan
+codex plugin marketplace add ojungo69/flareplan@v0.9.0 && codex plugin add flareplan@flareplan
 ```
 
 **Claude Code**
 
 ```sh
-claude plugin install flareplan --marketplace 'https://github.com/ojungo69/flareplan.git#v0.8.0'
+claude plugin install flareplan --marketplace 'https://github.com/ojungo69/flareplan.git#v0.9.0'
 ```
 
 **Grok Build**
 
 ```sh
-grok plugin install 'ojungo69/flareplan@v0.8.0#plugin' --trust
+grok plugin install 'ojungo69/flareplan@v0.9.0#plugin' --trust
 ```
 
 **Antigravity CLI**
 
 ```sh
-agy plugin install https://github.com/ojungo69/flareplan/tree/v0.8.0/plugin
+agy plugin install https://github.com/ojungo69/flareplan/tree/v0.9.0/plugin
 ```
 
-Already installed? [Switch versions or select a local copy](docs/mcp-clients.md#switch-installations).
 Start a fresh session and ask your agent to **use FlarePlan** for the example above. Tell it which
 products you already run and which plans you know. It can search new announcements immediately.
 
@@ -58,54 +58,27 @@ The first launch downloads the local server and a private Node.js runtime (about
 from GitHub and nodejs.org. The plugin verifies both against pinned SHA-256 digests and reuses them
 across clients. It has no project directory or account access. [Supported systems, cache and updates](docs/mcp-clients.md#add-the-plugin)
 
-<details>
-<summary><strong>Run the same example from the terminal</strong></summary>
+## Optional project access and CLI
 
-Run the example with pnpm and Node.js 22.18 or later. This downloads a pinned GitHub release.
-The comparison uses its bundled evidence. It needs no Cloudflare login, project files or API key.
-
-```sh
-asset="https://github.com/ojungo69/flareplan/releases/download/v0.8.0/flareplan-0.8.0.tgz"
-pnpm dlx --package="$asset" flareplan recommend \
-  --query "Search the public web and retrieve answers from our private knowledge base." \
-  --roles "live web search,managed retrieval" --current ai-gateway \
-  --ga-only --offline --allow-needs
-```
+For public research in another client, [register the standalone MCP server](docs/mcp-clients.md#standalone-mcp-server) with Node.js 22.18 or later.
+Verify `flareplan-0.9.0.mjs` against `SHA256SUMS` from the [GitHub release](https://github.com/ojungo69/flareplan/releases/tag/v0.9.0) first.
+For the CLI or read-only access to one project, [use the source tag](docs/mcp-clients.md#install-from-a-source-tag).
 
 <details>
-<summary><strong>Run with Bun, Yarn or npm</strong></summary>
+<summary><strong>Set up the source checkout and try the example in your terminal</strong></summary>
 
-**Bun** can run the package without Node.js.
+Use Node.js 22.18 or later and pnpm 12.28.0. The last command compares the bundled evidence offline.
+It needs no project files or API key.
 
 ```sh
-asset="https://github.com/ojungo69/flareplan/releases/download/v0.8.0/flareplan-0.8.0.tgz"
-bunx --bun --ignore-scripts --package "$asset" flareplan recommend \
+git clone --depth 1 --branch v0.9.0 https://github.com/ojungo69/flareplan.git
+cd flareplan
+pnpm install --frozen-lockfile
+node src/cli.ts recommend \
   --query "Search the public web and retrieve answers from our private knowledge base." \
   --roles "live web search,managed retrieval" --current ai-gateway \
   --ga-only --offline --allow-needs
 ```
-
-**Yarn 4**
-
-```sh
-asset="https://github.com/ojungo69/flareplan/releases/download/v0.8.0/flareplan-0.8.0.tgz"
-YARN_ENABLE_SCRIPTS=false yarn dlx -p "flareplan@$asset" flareplan recommend \
-  --query "Search the public web and retrieve answers from our private knowledge base." \
-  --roles "live web search,managed retrieval" --current ai-gateway \
-  --ga-only --offline --allow-needs
-```
-
-**npm** works with the downloaded archive. In an empty folder, [download and verify the release](docs/mcp-clients.md#install-a-release-archive), then run the following commands.
-
-```sh
-npm install --ignore-scripts --prefix . ./flareplan-0.8.0.tgz
-./node_modules/.bin/flareplan recommend \
-  --query "Search the public web and retrieve answers from our private knowledge base." \
-  --roles "live web search,managed retrieval" --current ai-gateway \
-  --ga-only --offline --allow-needs
-```
-
-</details>
 
 `needs_input` means there are still conditions to verify. `--allow-needs` leaves that state visible and
 allows the example to exit successfully. Replace `--offline` with `--archive` for a fresh search of
@@ -113,36 +86,31 @@ official sources. Add `--json` for citations, trade-offs and the questions behin
 
 </details>
 
-## Optional project access and CLI
-
-To let FlarePlan read a specific project, use a separate, pinned installation. The [release archive guide](docs/mcp-clients.md#install-a-release-archive)
-covers npm, pnpm, Bun and Yarn. `flareplan-plugin` prepares a private copy for your client. The
-[manual MCP guide](docs/mcp-clients.md#manual-mcp-registration) covers other stdio clients.
-
 <details>
-<summary><strong>Install from the source tag with Node.js and pnpm</strong></summary>
+<summary><strong>Prepare and register a local plugin</strong></summary>
 
-Use Node.js 22.18+ and pnpm 12.28.0.
+Follow the [source setup](docs/mcp-clients.md#install-from-a-source-tag) through `pnpm install --frozen-lockfile`. In the same folder, choose one option.
+If the destination exists, give `PLUGIN_PACKAGE` a fresh directory name starting with `.local-plugins-`.
+
+**Public research only**
 
 ```sh
-git clone --depth 1 --branch v0.8.0 https://github.com/ojungo69/flareplan.git
-cd flareplan
-pnpm install --frozen-lockfile
 PLUGIN_PACKAGE="$PWD/.local-plugins"
 node plugin/prepare.mjs "$PLUGIN_PACKAGE"
 ```
 
-The default plugin researches public information. To let the agent read one project when explicitly requested,
-replace the last two lines with the following commands. Set the path to your own trusted project. If the
-destination exists, give `PLUGIN_PACKAGE` a fresh directory name starting with `.local-plugins-`.
+**Also read one project on request**
+
+Replace the example path with the absolute path to a trusted project.
 
 ```sh
 PLUGIN_PACKAGE="$PWD/.local-plugins-advice"
 node plugin/prepare.mjs "$PLUGIN_PACKAGE" --advice-repo /absolute/path/to/project
 ```
 
-This mode exposes the same three tools. It cannot edit the project, run its code or open an account. The generated copy stores the chosen path locally. Keep it private.
+Both options expose the same three tools. Neither can edit the project, run its code or access an account.
 
+If you already have FlarePlan, [switch installations](docs/mcp-clients.md#switch-installations) first.
 In the same terminal, register the copy named by `PLUGIN_PACKAGE` with your client. Then open a fresh session.
 
 | Client | Register the native plugin |
@@ -152,7 +120,7 @@ In the same terminal, register the copy named by `PLUGIN_PACKAGE` with your clie
 | Grok Build | `grok plugin install "$PLUGIN_PACKAGE/plugin" --trust` |
 | Antigravity CLI | `agy plugin install "$PLUGIN_PACKAGE/plugin"` |
 
-The Grok command trusts the generated directory. Keep the runtime where it is. The prepared files contain local paths. Keep them private. [Client setup, upgrades and optional hooks](docs/mcp-clients.md)
+The Grok command trusts the generated directory. Keep the checkout and Node.js in place. The prepared files contain local paths. Keep them private. [Client setup, upgrades and optional hooks](docs/mcp-clients.md)
 
 </details>
 
@@ -185,7 +153,7 @@ FlarePlan compares a disposable [Sandbox](https://developers.cloudflare.com/sand
 
 This example also shows why release stage and plan are separate checks. Cloudflare [announced general availability for Sandboxes and Containers](https://developers.cloudflare.com/changelog/post/2026-04-13-containers-sandbox-ga/). A sandbox container uses a [scheduling policy in public beta](https://developers.cloudflare.com/sandbox/#containers). A team requiring GA throughout the stack needs to check that dependency. The [Sandbox SDK and Artifacts example](https://developers.cloudflare.com/artifacts/examples/sandbox-sdk-artifacts/) shows how Git operations can work across the two services.
 
-These commands start in a source checkout. If you installed a release package, use its launcher and skip the first line.
+Run these commands in the [source checkout](docs/mcp-clients.md#install-from-a-source-tag). The first line makes `flareplan` available in this terminal.
 
 ```sh
 export PATH="$PWD/plugin/scripts:$PATH"
@@ -334,7 +302,7 @@ These rules are the product; the dev cases and the mutation tests check them.
 
 ## Quick start
 
-Review an existing project, from its repository root:
+Run `export PATH="$PWD/plugin/scripts:$PATH"` in the FlarePlan [source checkout](docs/mcp-clients.md#install-from-a-source-tag). In the same terminal, switch to the root of the project you want to review.
 
 ```sh
 flareplan init --json
@@ -423,7 +391,7 @@ shortened to one of its six results and one of its four Actions:
 
 ```json
 {
-  "flareplan": "0.8.0",
+  "flareplan": "0.9.0",
   "schema_version": 1,
   "command": "check",
   "ok": true,
@@ -576,7 +544,7 @@ official tools alone and the assisted setup both found the expected primary serv
 |---|---|---|
 | The 12 dev cases of the spec | 12 of 12 pass | `evals/dev`, `pnpm eval:dev` |
 | Mutation of evidence and search checks | 33 of 33 deliberate errors detected | [Controls](docs/eval/mutation.md) |
-| 296 offline comparisons on one Mac | Median time fell from 2.54 s to 1.67 s. The full JSON and exit codes matched across Node.js 22, 24, 26 and Bun. | [Performance and replay](docs/eval/performance.md) |
+| 296 offline comparisons on one Mac with the v0.7.0 candidate | Median time fell from 2.54 s to 1.67 s. The full JSON and exit codes matched across Node.js 22, 24 and 26. | [Performance and replay](docs/eval/performance.md) |
 | False positives on 12 official Cloudflare templates | fail 0 of 50, critical 0 of 50 | `docs/eval/clean-corpus.md` |
 | A real temporary D1 database (level 2) | 1 winner among 20 concurrent claims; the control let all 20 win; a strong tested pass | `docs/eval/d1-level2.md` |
 | A real project and account, read-only | 2 of 3 expected findings; the account comparison correctly left unknown | `docs/eval/dogfood-sync-hub.md` |
@@ -612,7 +580,7 @@ node evals/selection/replay.ts  # compare complete offline results and exit stat
 pnpm mutation              # the mutation kill list
 ./scripts/clean-corpus.sh  # false positives on the official templates
 pnpm build                 # dist/
-pnpm test:pack             # pack the npm package, install it and run it
+pnpm test:pack             # check the CLI, plugin and release server offline
 ```
 
 Design: `docs/superpowers/specs/2026-12-06-flareplan-design.md`. Plan: `docs/superpowers/plans/2026-12-06-flareplan.md`.

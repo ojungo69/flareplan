@@ -123,9 +123,9 @@ it("does not claim a complete inventory when a project has different environment
 it.each(["README.md", "README.ja.md"])("shows the same release conflict as the first example in %s", async file => {
   const source = readFileSync(new URL("../../" + file, import.meta.url), "utf8");
   const examples = [...source.matchAll(/--query "([^"\n]+)" \\\n +--roles "([^"\n]+)" --current ai-gateway \\\n +--ga-only --offline --allow-needs/g)];
-  expect(examples).toHaveLength(4);
+  expect(examples).toHaveLength(1);
   const [, query, roles] = examples[0]!;
-  for (const example of examples) expect(example.slice(1)).toEqual([query, roles]);
+  expect(source).toContain("node src/cli.ts recommend");
   const args = ["--query", query!, "--roles", roles!, "--current", "ai-gateway", "--ga-only", "--allow-needs"];
   const human = await run(...args, "--lang", file.includes(".ja.") ? "ja" : "en");
   expect(human.exit).toBe(0);

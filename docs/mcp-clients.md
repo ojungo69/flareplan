@@ -8,31 +8,31 @@ the official workers-sdk repository. Search phrases and project code stay local.
 
 Use the command for your agent on macOS or Linux. The commands pin a GitHub release. You don't need
 to install a runtime or package manager, configure an MCP server, or give FlarePlan any credentials.
-Review [the files you will install](https://github.com/ojungo69/flareplan/tree/v0.8.0/plugin)
+Review [the files you will install](https://github.com/ojungo69/flareplan/tree/v0.9.0/plugin)
 first. Grok's `--trust` approves that source.
 
 **Codex**
 
 ```sh
-codex plugin marketplace add ojungo69/flareplan@v0.8.0 && codex plugin add flareplan@flareplan
+codex plugin marketplace add ojungo69/flareplan@v0.9.0 && codex plugin add flareplan@flareplan
 ```
 
 **Claude Code**
 
 ```sh
-claude plugin install flareplan --marketplace 'https://github.com/ojungo69/flareplan.git#v0.8.0'
+claude plugin install flareplan --marketplace 'https://github.com/ojungo69/flareplan.git#v0.9.0'
 ```
 
 **Grok Build**
 
 ```sh
-grok plugin install 'ojungo69/flareplan@v0.8.0#plugin' --trust
+grok plugin install 'ojungo69/flareplan@v0.9.0#plugin' --trust
 ```
 
 **Antigravity CLI**
 
 ```sh
-agy plugin install https://github.com/ojungo69/flareplan/tree/v0.8.0/plugin
+agy plugin install https://github.com/ojungo69/flareplan/tree/v0.9.0/plugin
 ```
 
 Start a new session in a trusted workspace. Ask, “Use FlarePlan to compare D1 and KV for a booking
@@ -46,15 +46,15 @@ is optional.
 
 The host needs Git and permission to run local stdio servers. The launcher supports macOS and glibc
 Linux on arm64 and x64 with `sh`, `curl` (7.66+), `tar` with gzip, and `sha256sum` or `openssl`
-in the standard system directories. Native Windows users can [prepare a local copy](#keep-a-local-installation)
-or [register MCP directly](#manual-mcp-registration). The shell commands here assume macOS or Linux.
+in the standard system directories. Native Windows users can [prepare a local copy](#install-from-a-source-tag)
+or [register the standalone server](#standalone-mcp-server). The shell commands here assume macOS or Linux.
 
-On first use the host runs [the launcher](https://github.com/ojungo69/flareplan/blob/v0.8.0/plugin/scripts/start-mcp).
+On first use the host runs [the launcher](https://github.com/ojungo69/flareplan/blob/v0.9.0/plugin/scripts/start-mcp).
 It downloads the standalone MCP server from the tagged GitHub release (including GitHub's release asset
 host) and the official Node.js 24.24.0 archive for this computer from `nodejs.org`. Allow about
 57–62 MB of downloads and up to 250 MB of free disk space for setup. The launcher verifies the
-server, archive and extracted executable against the [digests in the installed plugin](https://github.com/ojungo69/flareplan/blob/v0.8.0/plugin/release.txt).
-It only extracts the runtime executable. It never runs an npm install script or changes your PATH.
+server, archive and extracted executable against the [digests in the installed plugin](https://github.com/ojungo69/flareplan/blob/v0.9.0/plugin/release.txt).
+It extracts only the runtime executable and leaves your PATH unchanged.
 
 Clients with the same home directory share `~/.cache/flareplan`. Use real directories for both
 `~/.cache` and the plugin cache. Each launch checks the cached files before use. Removing
@@ -67,8 +67,8 @@ still needs network access. The public plugin has no command-line tools on your 
 - If **the first connection times out**, check access to GitHub release downloads and nodejs.org.
   Reconnect or start a new session. The next launch can resume an interrupted runtime transfer in
   its own file when the server accepts range requests. A slow connection can take several attempts.
-  If downloads are blocked or keep timing out, [prepare a local copy](#keep-a-local-installation)
-  from a verified package. A checksum failure stops startup. Check the release and installed plugin
+  If downloads are blocked or keep timing out, [prepare a local copy from source](#install-from-a-source-tag).
+  A checksum failure stops startup. Check the release and installed plugin
   version before retrying.
 - If **the skill is visible but its tools are missing**, confirm workspace trust and local MCP permissions. Check for
   another server named `flareplan`. Older clients may lack plugin path expansion or one-command
@@ -100,31 +100,14 @@ Stop here to uninstall. To switch, [install the new tag](#add-the-plugin) or
 The remaining installation methods are for the CLI, explicit project access, custom runtimes or
 other MCP clients. You can skip them after a normal plugin install.
 
-## Install a release archive
+## Standalone MCP server
 
-Use the [GitHub release](https://github.com/ojungo69/flareplan/releases/tag/v0.8.0) for a version
-you can pin independently of the npm registry. The archive contains built JavaScript, the service catalog
-and plugin files. Your package manager still downloads dependencies. Use Node.js 22.18 or later for npm,
-pnpm or Yarn. The Bun path runs on Bun alone. The commands below use a macOS or Linux shell.
-
-### Run once
-
-For an interactive CLI, choose **one** of these launchers. The release is fixed so an upgrade is explicit.
-Replace `--version` with `recommend --query "your goal" --archive` to research current public sources.
-One-shot caches can move or disappear. Use a durable install for a plugin or an MCP server.
-
-```sh
-asset="https://github.com/ojungo69/flareplan/releases/download/v0.8.0/flareplan-0.8.0.tgz"
-pnpm dlx --package="$asset" flareplan --version
-bunx --bun --ignore-scripts --package "$asset" flareplan --version
-YARN_ENABLE_SCRIPTS=false yarn dlx -p "flareplan@$asset" flareplan --version
-```
-
-### Download and verify
-
-For npm, or to verify the archive before any installation, download `flareplan-0.8.0.tgz` and
-`SHA256SUMS` from [the release](https://github.com/ojungo69/flareplan/releases/tag/v0.8.0) into a
-**new, empty folder outside your project**. In that folder, check the file and stop if verification fails.
+For a stdio client that needs only public research, use Node.js 22.18 or later. Download
+[`flareplan-0.9.0.mjs`](https://github.com/ojungo69/flareplan/releases/download/v0.9.0/flareplan-0.9.0.mjs)
+and [`SHA256SUMS`](https://github.com/ojungo69/flareplan/releases/download/v0.9.0/SHA256SUMS)
+into a new, empty directory outside your project. Check that the checksum file lists just this
+server and matches the `server 0.9.0` digest in the [tagged plugin](https://github.com/ojungo69/flareplan/blob/v0.9.0/plugin/release.txt).
+Then verify the download in that directory. Stop if either check fails.
 
 ```sh
 if command -v shasum >/dev/null; then
@@ -134,93 +117,62 @@ else
 fi
 ```
 
-### Keep a local installation
+The client runs `node flareplan-0.9.0.mjs` over stdio. Use `node` as the command and the absolute
+path to the verified file as the only argument. If your client uses `mcpServers`, replace the
+example path with the actual file location.
 
-In that same folder, create an empty package and choose **one** install command. Use a separate
-folder for each upgrade. No global installation or npm login is required. The Yarn example uses the
-`node_modules` linker so the agent can start the server outside the Yarn shell.
-
-```sh
-printf '%s\n' '{"name":"flareplan-tools","private":true}' > package.json
-
-# npm
-npm install --ignore-scripts ./flareplan-0.8.0.tgz
-
-# pnpm 12
-pnpm add --ignore-scripts ./flareplan-0.8.0.tgz
-
-# Yarn 4
-YARN_ENABLE_SCRIPTS=false YARN_NODE_LINKER=node-modules yarn add "flareplan@file:./flareplan-0.8.0.tgz"
-
-# Bun
-bun add --ignore-scripts ./flareplan-0.8.0.tgz
+```json
+{
+  "mcpServers": {
+    "flareplan": {
+      "command": "node",
+      "args": ["/absolute/path/to/flareplan-0.9.0.mjs"]
+    }
+  }
+}
 ```
 
-Start the CLI and prepare an installation folder with your chosen runtime. To read a specific project,
-append `--advice-repo /absolute/path/to/project` to the preparation command. Preparation refuses an
-existing destination. It does not write to the client settings.
-
-**Node.js**
-
-```sh
-export PATH="$PWD/node_modules/.bin:$PATH"
-flareplan --version
-PLUGIN_PACKAGE="$PWD/.local-plugins"
-flareplan-plugin "$PLUGIN_PACKAGE"
-```
-
-**Bun**
-
-```sh
-bun run --bun flareplan --version
-PLUGIN_PACKAGE="$PWD/.local-plugins"
-bun run --bun flareplan-plugin "$PLUGIN_PACKAGE"
-```
-
-Continue with [client registration](#register-the-native-plugin) using the same terminal. Keep this
-folder and the chosen runtime in place. The generated files contain machine-specific paths. Keep them
-private. A direct MCP client can instead start the installed `flareplan-mcp` binary. With Bun, point the
-client at the absolute Bun executable and give it the absolute path of `node_modules/flareplan/dist/mcp.js`
-as the first argument. Add `--allow-network` to opt into public research.
+Public network access is already enabled. This server has no project or account access. For offline
+use, project work or the CLI, use the source checkout below.
 
 ## Install from a source tag
 
-From a [GitHub release](https://github.com/ojungo69/flareplan/releases/tag/v0.8.0), use Node.js 22.18 or later
-and pnpm 12.28.0. These commands create an installation folder on this machine. They leave agent settings alone.
+Use Node.js 22.18 or later and pnpm 12.28.0. Clone the
+[release tag](https://github.com/ojungo69/flareplan/releases/tag/v0.9.0) and install its dependencies.
 
 ```sh
-git clone --depth 1 --branch v0.8.0 https://github.com/ojungo69/flareplan.git
+git clone --depth 1 --branch v0.9.0 https://github.com/ojungo69/flareplan.git
 cd flareplan
 pnpm install --frozen-lockfile
-PLUGIN_PACKAGE="$PWD/.local-plugins"
-node plugin/prepare.mjs "$PLUGIN_PACKAGE"
 ```
 
-Keep the checkout and Node installation in place. The generated marketplace and plugins refer to this runtime
-and contain local paths. Keep them private. On macOS and Linux the Codex launcher uses the standard `env` utility
-to start the specified Node binary. On Windows, Codex needs `node` on its own search path. The other clients
-start the selected Node binary directly. We exercised the native clients on macOS.
-
-For an upgrade or a moved checkout, run the same preparation in the new checkout and register it in the
-client. Preparation refuses an existing destination. Choose a fresh name and adjust `PLUGIN_PACKAGE` if needed.
-Restart the client after changing the installation. No particular npm publication is required for this route.
-
-### Alternative for terminals and manual MCP
-
-For manual MCP registration or the command-line tools, make the checkout's executables
-available to this terminal. Start your client here so it inherits the search path.
+Keep the checkout and Node installation in place. For a local plugin, continue to
+[registration](#register-the-native-plugin). For the CLI or [manual MCP registration](#manual-mcp-registration),
+make the checkout's commands available in this terminal. Start your client here so it inherits the search path.
 
 ```sh
 export PATH="$PWD/plugin/scripts:$PATH"
 flareplan --version
 ```
 
-A release [published on npm](https://www.npmjs.com/package/flareplan?activeTab=versions) can also supply
-`flareplan` and `flareplan-mcp`. Check the version first. npm distribution can lag behind GitHub.
-
 ## Register the native plugin
 
-This section applies to the local copy created by `flareplan-plugin` or `plugin/prepare.mjs`. The GitHub install above already registers the plugin. If that name is taken, [switch installations](#switch-installations) first.
+The direct GitHub install already registers the plugin. To use your own Node.js runtime, run these
+commands from the [source checkout](#install-from-a-source-tag). For project access, skip this
+step and follow [read-only project advice](#read-only-project-advice).
+
+```sh
+PLUGIN_PACKAGE="$PWD/.local-plugins"
+node plugin/prepare.mjs "$PLUGIN_PACKAGE"
+```
+
+Preparation leaves client settings alone and refuses an existing destination. The generated files
+contain local paths. Keep them private. If you move or upgrade the checkout, prepare a fresh directory
+and [switch installations](#switch-installations) before registering the new copy.
+
+On macOS and Linux the Codex launcher uses the standard `env` utility to start the specified Node
+binary. On Windows, Codex needs `node` on its own search path. The other clients start the selected
+Node binary directly. We exercised the native clients on macOS.
 
 Use the instructions for your client, restart the session, and ask it to search for `r2` with FlarePlan. Product search and comparison need no Cloudflare credentials or initialized project.
 
@@ -265,7 +217,13 @@ Antigravity discovers the skill and the `flareplan` server from its native plugi
 
 ## Manual MCP registration
 
-Use the terminal setup above first. For an offline server, omit `--allow-network`. For decision records, add `--repo` followed by the absolute path to that project. Give it a distinct name if the plugin already supplies the public tools. The examples below register the public research server by itself.
+These examples use `flareplan-mcp` from the [source checkout](#install-from-a-source-tag). Run them
+in the terminal where you set `PATH`. For a client that starts elsewhere, use the absolute path to
+`plugin/scripts/flareplan-mcp` and make sure the client can find Node.js.
+
+For an offline server, omit `--allow-network`. For decision records, add `--repo` followed by the
+absolute path to that project. Give it a distinct name if the plugin already supplies the public tools.
+The examples below register the public research server by itself.
 
 ### Codex CLI MCP
 
@@ -341,15 +299,17 @@ for Japanese labels. Add `--json` for the evidence, exact limitations, role comp
 MCP clients receive structured results regardless of terminal settings.
 
 The standard plugin works with a description of the task. It has no access to a project.
-To bind the same three tools to a single trusted checkout, prepare a separate local directory and
-[switch to that copy](#switch-installations). The example assumes your Worker lives next to the FlarePlan checkout.
+To bind the same three tools to a single trusted project, prepare a separate local directory from
+the [FlarePlan source checkout](#install-from-a-source-tag) and [switch to that copy](#switch-installations).
+The example assumes your Worker lives next to the FlarePlan checkout.
 
 ```sh
 PLUGIN_PACKAGE="$PWD/.local-plugins-advice"
 node plugin/prepare.mjs "$PLUGIN_PACKAGE" --advice-repo ../my-worker
 ```
 
-Run the registration commands above with the new `PLUGIN_PACKAGE` in the same terminal.
+Run your [client's registration commands](#register-the-native-plugin) with the new `PLUGIN_PACKAGE`
+in the same terminal. Skip the public copy preparation step.
 The destination must be new. Paths are fixed in the generated copy. Keep this folder private and use
 a separate client profile for a project you do not want available in other sessions. The server resolves
 the directory at startup. After a path replacement it refuses further project calls in that session.
@@ -588,12 +548,13 @@ In each `catalog_check`, read `claims` for capabilities and documented gaps. Ins
 guide does. A missing citation or an unchanged quotation with revised context warrants further review.
 Even a confirmed quote leaves the project's fit `not_assessed`.
 
-A manually registered server starts offline with the bundled catalog. Append `--allow-network` to the server command
+The plugin and [standalone server](#standalone-mcp-server) have public network access. The checkout's
+`flareplan-mcp` starts offline with the bundled catalog. Append `--allow-network` to that command
 to fetch public Cloudflare sources. To check new announcements alongside product listings, pass
 `{"query":"object storage","updates":true}` to `flareplan_products` on that server. Search terms are
 matched locally.
 
-For project work, append `--repo` and the absolute project directory to the server command. For
+For project work, append `--repo` and the absolute project directory to `flareplan-mcp`. For
 example, from the project root, the following command registers a project-specific Claude Code
 entry with access to that project's FlarePlan state and to public Cloudflare sources.
 
@@ -634,11 +595,13 @@ title and excerpt, especially when a product name is ambiguous.
 
 ## Verified client versions
 
+These checks describe earlier releases. See [current installation options](#add-the-plugin) above.
+
 ### Release candidate 0.7.0 on macOS
 
 We registered the generated plugin with four local clients in isolated profiles. Each profile had
 the expected skill file. An MCP SDK client launched the installed server configuration for each host
-and tested both public research on Node.js and read-only project advice on Bun. A separate call
+and tested both public research and read-only project advice. A separate call
 used the native Codex app server with the installed plugin. These are integration tests. They do
 not measure which tool a model decides to call.
 
@@ -654,9 +617,8 @@ Every configuration returned both roles in one conditional design and flagged th
 The results included 17 checked citations and readings from the three product indexes. No Cloudflare
 account was read. The synthetic project retained its original files and contents.
 
-Separate empty-project installs used npm 10.9.3, 12.2.2 and 11.21.3 with Node.js 22.18.0, 24.23.0
-and 26.15.0 respectively, pnpm 12.29.0, Yarn 4.19.0 and Bun 1.4.5. The Bun runtime check had no Node
-executable on its search path.
+The [historical client guide](https://github.com/ojungo69/flareplan/blob/v0.8.0/docs/mcp-clients.md#verified-client-versions)
+records the installation matrix for that release.
 
 ### Earlier client checks
 

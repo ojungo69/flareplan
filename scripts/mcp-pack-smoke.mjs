@@ -1,4 +1,4 @@
-// The client belongs to this checkout. Only the installed binary and its dependencies serve the requests.
+// Keep the SDK client in the checkout. The server runs in a separate temporary directory.
 import assert from "node:assert/strict";
 import { readFileSync, realpathSync } from "node:fs";
 import { dirname } from "node:path";
@@ -6,20 +6,20 @@ import { Client } from "@modelcontextprotocol/client";
 import { StdioClientTransport } from "@modelcontextprotocol/client/stdio";
 
 const [binary, cwd, version, entry] = process.argv.slice(2);
-const bun = !!process.versions.bun;
+const standalone = binary.endsWith(".mjs");
+const online = standalone || entry !== undefined;
 const env = { FLAREPLAN_HOME: cwd, HOME: cwd };
-let launch = { command: binary };
+let launch = standalone || binary.endsWith(".js") ? { command: process.execPath, args: [binary] } : { command: binary };
 if (entry) {
   const { command, args } = JSON.parse(readFileSync(binary, "utf8")).mcpServers.flareplan;
   const windows = process.platform === "win32";
-  const runtime = bun ? "bun" : "node";
-  assert.equal(command, windows ? runtime : "env");
+  assert.equal(command, windows ? "node" : "env");
   assert.deepEqual(args, [...(windows ? [] : [process.execPath]), realpathSync(entry), "--allow-network"]);
   launch = { command, args };
   env.PATH = windows ? dirname(process.execPath) : "/usr/bin:/bin";
-  // Bun does not consume Node's fetch stub. Verify the flag above and run the same path offline.
-  if (bun) launch.args = args.slice(0, -1);
-  else env.NODE_OPTIONS = "--import=data:text/javascript," + encodeURIComponent("globalThis.fetch = async () => new Response(null, { status: 503 });");
+}
+if (online) {
+  env.NODE_OPTIONS = "--import=data:text/javascript," + encodeURIComponent("globalThis.fetch = async () => new Response(null, { status: 503 });");
 }
 const client = new Client({ name: "flareplan-pack-smoke", version: "1" });
 try {
@@ -27,13 +27,14 @@ try {
   assert.equal(client.getServerVersion()?.version, version);
   const { tools } = await client.listTools();
   assert.deepEqual(tools.map((tool) => tool.name).sort(), ["flareplan_compare", "flareplan_products", "flareplan_recommend"]);
+  assert.ok(tools.every(tool => tool.annotations?.readOnlyHint && tool.annotations.openWorldHint === online));
   const advice = await client.callTool({ name: "flareplan_recommend", arguments: { query: "isolate generated JavaScript", workers_plan: "free" } });
   assert.ok(!advice.isError);
   const choices = advice.structuredContent.results[0];
   assert.equal(choices.profile.workers_plan, "free");
   const script = choices.options.find(option => option.id === "runtime-script");
   assert.deepEqual(script.products, ["dynamic-workers"]);
-  if (entry && !bun) {
+  if (online) {
     // A live 503 cannot silently restore the packaged eligibility judgment.
     assert.deepEqual(script.access_unresolved, ["dynamic-workers"]);
     assert.deepEqual(script.plan_changes, []);
@@ -60,6 +61,12 @@ try {
   assert.equal(envelope.flareplan, version);
   assert.ok(envelope.results.length > 0);
   assert.match(JSON.stringify(envelope.results), /snapshot/);
+  const compare = await client.callTool({ name: "flareplan_compare", arguments: { products: ["r2", "kv"] } });
+  assert.ok(!compare.isError);
+  assert.match(JSON.stringify(compare.structuredContent.results), /"r2"/);
+  const project = await client.callTool({ name: "flareplan_recommend", arguments: { query: "database", project: true } });
+  assert.equal(project.isError, true);
+  assert.equal(project.structuredContent.errors[0].code, "E_NOT_ALLOWED");
 } finally {
   await client.close();
 }
