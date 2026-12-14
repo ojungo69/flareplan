@@ -9,13 +9,13 @@
   "plugins": [
     {
       "name": "flareplan",
-      "version": "0.10.0",
+      "version": "0.10.1",
       "description": "Compare Cloudflare services with the FlarePlan skill and local MCP server. The first launch downloads verified files from GitHub and Node.js.",
       "source": {
         "source": "git-subdir",
         "url": "https://github.com/ojungo69/flareplan.git",
         "path": "plugin",
-        "ref": "v0.10.0"
+        "ref": "v0.10.1"
       }
     }
   ]

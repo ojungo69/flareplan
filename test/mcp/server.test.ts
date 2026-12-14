@@ -108,10 +108,11 @@ describe("local MCP stdio", () => {
     const docs = "https://developers.cloudflare.com/";
     const product = docs + "orbit/";
     const feed = docs + "changelog/";
+    const post = feed + "post/2026-12-03-Orbit_v4.1/";
     const client = await connect(["--allow-network"], true, {
       [docs + "directory/"]: "[**Orbit** A new tool for astronomy.](" + product + ")",
       [product]: "# Orbit\n\nArchive lunar telemetry.\n\nOrbit is in private beta.",
-      [feed]: "Dec 3, 2026\n\n[<h2>Archive lunar telemetry</h2>](" + feed + "post/2026-12-03-orbit/)\n\n" +
+      [feed]: "Dec 3, 2026\n\n[<h2>Archive lunar telemetry</h2>](" + post + ")\n\n" +
         "[Orbit](" + product + ")\n\nA new integration.\n\n```json\n" + JSON.stringify({ "@type": "BlogPosting", url: feed }) + "\n```",
     });
     const { e, error } = await call(client, "recommend", {
@@ -129,6 +130,12 @@ describe("local MCP stdio", () => {
       ga_requested: true, options: [],
     });
     expect(e.untrusted.some(row => row.text === "Orbit is in private beta.")).toBe(true);
+    const found = await call(client, "products", { query: "lunar telemetry", updates: true });
+    expect(found.error).toBe(false);
+    for (const [envelope, prefix] of [[e, "recent"], [found.e, "updates"]] as const) {
+      expect(envelope.untrusted).toContainEqual({ source: prefix + ".changelog[0].url", text: post, provenance: "documented" });
+      expect(JSON.stringify([envelope.results, envelope.actions])).not.toContain(post);
+    }
     expect(await readdir(tmp)).not.toContain("state");
   });
 

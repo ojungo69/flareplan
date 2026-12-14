@@ -6,6 +6,14 @@ All notable changes to FlarePlan are recorded here. The format follows
 
 ## [Unreleased]
 
+## [0.10.1] - 2026-12-14
+
+### Fixed
+
+- Preserve Changelog URLs with version dots, uppercase letters and underscores in searches and
+  recommendations. Version 0.10.0 reported a partial read and skipped a new Workers AI post.
+  Invalid links still leave the result incomplete. [What we checked](docs/eval/product-coverage.md#changelog-link-formats)
+
 ## [0.10.0] - 2026-12-14
 
 ### Added
@@ -569,7 +577,8 @@ The first release.
   `unknown` for account listings older than 7 days in every rule
   (`docs/superpowers/specs/2026-12-10-decisions.md`).
 
-[Unreleased]: https://github.com/ojungo69/flareplan/compare/v0.10.0...HEAD
+[Unreleased]: https://github.com/ojungo69/flareplan/compare/v0.10.1...HEAD
+[0.10.1]: https://github.com/ojungo69/flareplan/compare/v0.10.0...v0.10.1
 [0.10.0]: https://github.com/ojungo69/flareplan/compare/v0.9.0...v0.10.0
 [0.9.0]: https://github.com/ojungo69/flareplan/compare/v0.8.0...v0.9.0
 [0.8.0]: https://github.com/ojungo69/flareplan/compare/v0.7.0...v0.8.0
