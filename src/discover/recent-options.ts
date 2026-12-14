@@ -112,14 +112,20 @@ function productPattern(label: string) {
   return new RegExp(String.raw`(?<!\w|\w[./:-])${escapeRe(label)}(?!\w|[./:-]\w)`, "g");
 }
 
+function compactList(text: string) {
+  return text.replace(/,? (?:and|or|nor|&) |, /g, ",");
+}
+
 function requestedName(hit: RegExpExecArray) {
   // An exclusion may govern a list, as in "without D1 and KV" or "D1もKVも使わない".
-  const before = hit.input.slice(Math.max(0, hit.index - 60), hit.index)
-    .replace(/(?:\b[a-z][a-z0-9]{1,2}(?:,| and| or| nor) ){1,4}$/, "")
+  const before = compactList(hit.input.slice(Math.max(0, hit.index - 60), hit.index))
+    .replace(/(?:\b[a-z][a-z0-9]{1,2},){1,4}$/, "")
     .replace(/(?:\b(?:use|using|add|adding|cloudflare) ){1,2}$/, "");
-  const after = hit.input.slice(hit.index + hit[0].length).trimStart().replace(/^(?:[もと、や][a-z][a-z0-9]{1,2}){1,4}/, "");
-  return !/\b(?:no|not|never|without|avoid|skip|except(?: for)?|exclude|excluding|instead of|rather than) $/.test(before) &&
-    !/^(?:is )?(?:not (?:needed|allowed|required)|prohibited|forbidden)\b/.test(after) &&
+  const after = compactList(hit.input.slice(hit.index + hit[0].length))
+    .replace(/^(?:,[a-z][a-z0-9]{1,2}\b){1,4}/, "").trimStart()
+    .replace(/^(?:[もと、や][a-z][a-z0-9]{1,2}){1,4}/, "");
+  return !/\b(?:no|not|never|neither|without|avoid|skip|except(?: for)?|exclude|excluding|instead of|rather than) $/.test(before) &&
+    !/^(?:(?:is|are) )?(?:not (?:needed|allowed|required)|prohibited|forbidden)\b/.test(after) &&
     !/^[をはがも]?\s*(?:不要|禁止|以外|除[外くき]|対象外|抜き|避け|使わ|(?:利用|使用)(?:しな|しません|せず))/.test(after);
 }
 

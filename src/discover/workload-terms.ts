@@ -74,12 +74,13 @@ function matchWeight(phrase: Phrase, query: ReturnType<typeof workloadTokens>, f
 
 // An authentication callback or an explicit exclusion must not create a redirect lead.
 function maskUnrequestedRedirects(query: string) {
-  const text = fold(query);
+  const text = fold(query).replace(/\s+/g, " ");
   const login = /\b(?:oauth2?|oidc|login|sign[ -]?in|authentication|callback)\b|ログイン|認証|コールバック/.test(text);
   const field = login ? /(?:\bredirect|リダイレクト)[ _-]*ur[il]s?\b/g : /(?:\bredirect|リダイレクト)[ _-]*uris?\b/g;
   return text.replace(field, " ")
-    .replace(/\b(?:no|without|not)\s+(?:url forwarding|(?:url )?redirect(?:s|ing)?)\b/g, " ")
-    .replace(/(?:転送|リダイレクト)\s*(?:[をはが]\s*)?(?:不要|しない|せず|なし|要らない)/g, " ");
+    .replace(/\b(?:no|without|not) (?:url forwarding|(?:(?:url|bulk|single) )?redirect(?:s|ing)?)\b/g, " ")
+    .replace(/\b(?:url forwarding|redirects?) (?:is|are) not (?:needed|allowed|required)\b/g, " ")
+    .replace(/(?:転送|リダイレクト)(?:設定|ルール)? *(?:[をはが] *)?(?:不要|しない|せず|なし|要らない)/g, " ");
 }
 
 function workloadTokens(query: string) {

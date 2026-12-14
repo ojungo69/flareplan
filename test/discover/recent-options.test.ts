@@ -407,14 +407,25 @@ it.each(["D1.3", "MyD1", "new D1-beta", "without D1", "no D1 updates", "D1以外
   });
 
 it.each(["R2 updates without D1 and KV", "D1以外でR2の新機能は？", "R2 changes, no account access",
+  "D1 and KV are not needed. R2 updates", "D1 and KV are not needed; R2 updates",
+  "D1, KV, and WAF are prohibited. R2 news", "Neither D1 nor KV. What is new in R2?",
+  "R2 changes, D1 & KV are not allowed", "Updates to R2. D1, KV and WAF are not required",
   "R2 release, skip D1", "D1は使用しません。R2の最新情報は？", "D1もKVも使わない。R2の更新は？",
   "R2 updates except for D1 and KV", "R2の最新情報を。D1とKVは除く", "D1とKVを除きR2の更新を調べて", "R2の最新情報。D1とKVは対象外"])(
   "keeps an explicit update request when a different subject is excluded in %s", async query => {
-    const products = ["D1", "KV", "R2"].map(name => product(name.toLowerCase(), name));
+    const products = ["D1", "KV", "WAF", "R2"].map(name => product(name.toLowerCase(), name));
     const blog = feed(...products.map(p => item(p.slug, p.name + " adds a feature")));
     const result = await recentOptions(fixtureFetcher({ ...pages, [BLOG]: blog }), products, query, options);
     expect(result.leads).toMatchObject([{ product_ids: ["r2"], direct_match: false }]);
   });
+
+it("keeps an explicitly requested list when the next product is excluded separately", async () => {
+  const products = ["D1", "KV", "R2"].map(name => product(name.toLowerCase(), name));
+  const blog = feed(...products.map(p => item(p.slug, p.name + " adds a feature")));
+  const result = await recentOptions(fixtureFetcher({ ...pages, [BLOG]: blog }), products,
+    "D1 and KV updates. R2 is not required.", options);
+  expect(result.leads.flatMap(lead => lead.product_ids).sort()).toEqual(["d1", "kv"]);
+});
 
 it("keeps an ambiguous short name as a lead without resolving it to the documentation or sales listing", async () => {
   const d1 = product("d1", "D1");

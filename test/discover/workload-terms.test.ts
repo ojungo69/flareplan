@@ -40,12 +40,14 @@ describe("bilingual retrieval terms", () => {
     "redirect URL for authentication", "ログイン後のリダイレクトURL", "認証のリダイレクトURLを指定する",
     "1301転送", "xurl転送", "URL転送不要", "301転送はしない", "リダイレクトは不要",
     "No redirects needed", "Keep the original host without URL forwarding", "リダイレクトは要らない",
+    "No Bulk Redirects needed", "without Single Redirects", "Bulk Redirects are not required",
+    "URL転送設定は不要", "一括リダイレクト設定をしない", "リダイレクトルールは要らない",
     "inspect a URL", "register an OAuth redirect URI", "ログイン後のリダイレクトURI"])(
     "does not infer URL redirects for %s", query => {
       expect(workloadMatches(query).has("https://developers.cloudflare.com/rules/")).toBe(false);
     });
 
-  it.each(["OAuth redirect URI", "OAuth 2.0 redirect URL", "ログイン後のリダイレクトURL"])("keeps a separate request beside %s", callback => {
+  it.each(["OAuth redirect URI", "OAuth 2.0 redirect URL", "ログイン後のリダイレクトURL", "URL転送設定は不要", "no Single Redirects"])("keeps a separate request beside %s", callback => {
     const url = "https://developers.cloudflare.com/rules/";
     expect(workloadMatches("Use an " + callback + " and set up Bulk Redirects for other pages").has(url)).toBe(true);
   });
