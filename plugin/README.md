@@ -1,38 +1,39 @@
 # FlarePlan agent plugin
 
 Ask your coding agent to compare Cloudflare services for a requirement and show its sources. Codex, Claude
-Code, Grok Build and Antigravity load the same `flareplan` skill and start a local MCP server. The plugin
+Code, Grok Build, Antigravity and Oh My Pi (OMP) load the same `flareplan` skill and start a local MCP server. The plugin
 enables public research by default. It can read a single project when explicitly prepared with
 `--advice-repo`. Neither mode can call an account API or run the project's code.
-[Installation for each client](https://github.com/ojungo69/flareplan/blob/v0.9.0/docs/mcp-clients.md)
+[Installation for each client](https://github.com/ojungo69/flareplan/blob/v0.10.0/docs/mcp-clients.md)
 
 ## Add to your agent
 
 Choose one command for macOS or Linux. The plugin fetches its verified server and private Node.js
 runtime on first use. You need no separate runtime or package manager. Review
-[the source](https://github.com/ojungo69/flareplan/tree/v0.9.0/plugin) before granting trust.
+[the source](https://github.com/ojungo69/flareplan/tree/v0.10.0/plugin) before granting trust.
 The Grok command includes that approval.
 
 | Client | Install from GitHub |
 | --- | --- |
-| Codex | `codex plugin marketplace add ojungo69/flareplan@v0.9.0 && codex plugin add flareplan@flareplan` |
-| Claude Code | `claude plugin install flareplan --marketplace 'https://github.com/ojungo69/flareplan.git#v0.9.0'` |
-| Grok Build | `grok plugin install 'ojungo69/flareplan@v0.9.0#plugin' --trust` |
-| Antigravity CLI | `agy plugin install https://github.com/ojungo69/flareplan/tree/v0.9.0/plugin` |
+| Codex | `codex plugin marketplace add ojungo69/flareplan@v0.10.0 && codex plugin add flareplan@flareplan` |
+| Claude Code | `claude plugin install flareplan --marketplace 'https://github.com/ojungo69/flareplan.git#v0.10.0'` |
+| Grok Build | `grok plugin install 'ojungo69/flareplan@v0.10.0#plugin' --trust` |
+| Antigravity CLI | `agy plugin install https://github.com/ojungo69/flareplan/tree/v0.10.0/plugin` |
+| Oh My Pi | `omp plugin marketplace add https://raw.githubusercontent.com/ojungo69/flareplan/v0.10.0/.omp-plugin/marketplace.json && omp plugin install flareplan@flareplan` |
 
 Open a new session and ask FlarePlan to [compare services](#research-a-cloudflare-choice).
-[First launch, cache and upgrades](https://github.com/ojungo69/flareplan/blob/v0.9.0/docs/mcp-clients.md#add-the-plugin)
+[First launch, cache and upgrades](https://github.com/ojungo69/flareplan/blob/v0.10.0/docs/mcp-clients.md#add-the-plugin)
 
-For other stdio clients, use the [standalone public MCP server](https://github.com/ojungo69/flareplan/blob/v0.9.0/docs/mcp-clients.md#standalone-mcp-server).
+For other stdio clients, use the [standalone public MCP server](https://github.com/ojungo69/flareplan/blob/v0.10.0/docs/mcp-clients.md#standalone-mcp-server).
 If you have FlarePlan already,
-[switch installations](https://github.com/ojungo69/flareplan/blob/v0.9.0/docs/mcp-clients.md#switch-installations)
+[switch installations](https://github.com/ojungo69/flareplan/blob/v0.10.0/docs/mcp-clients.md#switch-installations)
 before registering another copy under the same name.
 
 ## Install from a checkout
 
 Use a local copy for read-only project advice, Claude hooks or your own Node.js runtime.
 With Node.js 22.18 or later and pnpm 12.28.0, run these commands at the root of the
-[FlarePlan checkout](https://github.com/ojungo69/flareplan/blob/v0.9.0/docs/mcp-clients.md#install-from-a-source-tag).
+[FlarePlan checkout](https://github.com/ojungo69/flareplan/blob/v0.10.0/docs/mcp-clients.md#install-from-a-source-tag).
 
 ```sh
 pnpm install --frozen-lockfile
@@ -48,6 +49,7 @@ Register the generated copy with one of the following clients. Start a fresh ses
 | Claude Code | `claude plugin marketplace add "$PLUGIN_PACKAGE"` then `claude plugin install flareplan@flareplan` |
 | Grok Build | `grok plugin install "$PLUGIN_PACKAGE/plugin" --trust` |
 | Antigravity | `agy plugin install "$PLUGIN_PACKAGE/plugin"` |
+| Oh My Pi | `omp plugin marketplace add "$PLUGIN_PACKAGE" && omp plugin install flareplan@flareplan` |
 
 The Grok command trusts the chosen directory. Keep the checkout and Node available at the original paths.
 The local copy has machine-specific settings. Keep it private. The default copy omits optional hooks.
@@ -76,9 +78,9 @@ node plugin/prepare.mjs "$PLUGIN_PACKAGE" --advice-repo ../my-worker
 
 Run the registration command for your client above with the new `PLUGIN_PACKAGE` in the same terminal.
 It reads that project only for `project: true` or a recorded requirement ID. It supports an optional
-[`inputs/profile.yaml`](https://github.com/ojungo69/flareplan/blob/v0.9.0/docs/mcp-clients.md#read-only-project-advice).
+[`inputs/profile.yaml`](https://github.com/ojungo69/flareplan/blob/v0.10.0/docs/mcp-clients.md#read-only-project-advice).
 To use a snapshot offline or register a server for a specific project, see the
-[MCP client guide](https://github.com/ojungo69/flareplan/blob/v0.9.0/docs/mcp-clients.md#manual-mcp-registration).
+[MCP client guide](https://github.com/ojungo69/flareplan/blob/v0.10.0/docs/mcp-clients.md#manual-mcp-registration).
 
 ## Optional Claude Code hooks
 

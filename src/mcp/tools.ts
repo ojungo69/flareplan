@@ -46,7 +46,7 @@ function schemaOf(schema: z.ZodObject): Tool["inputSchema"] {
 
 interface Registered {
   definition: Tool;
-  run: (args: unknown) => Promise<CallToolResult>;
+  run: (args: unknown, signal: AbortSignal) => Promise<CallToolResult>;
 }
 
 export function createServer(options: McpOptions) {
@@ -60,18 +60,18 @@ export function createServer(options: McpOptions) {
   const outputSchema = schemaOf(Envelope.extend({ actions: records, errors: records, untrusted: records }));
   function tool<T extends z.ZodObject>(
     name: string, description: string, input: T, readOnly: boolean, network: boolean,
-    handler: (args: z.output<T>) => Promise<CallToolResult>,
+    handler: (args: z.output<T>, signal: AbortSignal) => Promise<CallToolResult>,
     mayShare: (args: z.output<T>) => boolean = shareable,
   ) {
     const id = "flareplan_" + name;
     tools.set(id, {
       definition: { name: id, description, inputSchema: schemaOf(input), outputSchema, annotations: { readOnlyHint: readOnly, openWorldHint: network } },
-      async run(args) {
+      async run(args, signal) {
         const parsed = input.safeParse(args);
         if (!parsed.success || !mayShare(parsed.data)) return failure(name, new FlareplanError("E_VALIDATION", {
           path: "arguments", expected: "values matching the advertised tool schema without private identifiers or credentials",
         }));
-        return handler(parsed.data);
+        return handler(parsed.data, signal);
       },
     });
   }
@@ -79,9 +79,9 @@ export function createServer(options: McpOptions) {
   const network = options.allowNetwork;
   const offline = network ? [] : ["--offline"];
   tool("recommend", "Compare the current Cloudflare stack, alternative designs and launches against a goal and plan. Give separate roles for multi-service requests. Check role_comparisons, emerging.investigations and evidence gaps. No account access.",
-    Recommendation, true, network, async input => {
+    Recommendation, true, network, async (input, signal) => {
       if (input.archive && !network) return failure("recommend", new FlareplanError("E_NOT_ALLOWED", { expected: "a server started with --allow-network for archives" }));
-      return invoke(options, "recommend", [
+      return invoke({ ...options, signal }, "recommend", [
         ...offline, ...(input.ga_only ? ["--ga-only"] : []), ...(input.archive ? ["--archive"] : []), ...(input.project ? ["--project"] : []),
         ...(input.query ? [`--query=${input.query}`] : []), ...(input.requirement ? [`--requirement=${input.requirement}`] : []),
         ...(input.roles ? [`--roles=${input.roles.join(",")}`] : []),
@@ -93,10 +93,10 @@ export function createServer(options: McpOptions) {
   tool("products", "List Cloudflare products, or search by a local requirement. Use offset to page through the listings.", z.strictObject({
     ...archiveFilters, query: query.optional(), offset: z.int().nonnegative().optional(), limit: z.int().min(1).max(100).optional(),
     updates: z.boolean().optional().describe("Also search official announcements for this query. Requires --allow-network."),
-  }), true, network, async ({ query, offset, limit, ...filters }) => {
+  }), true, network, async ({ query, offset, limit, ...filters }, signal) => {
     if ((filters.updates || filters.archive) && !network) return failure("products", new FlareplanError("E_NOT_ALLOWED", { expected: "a server started with --allow-network to read current announcements or refresh sources" }));
     if ((filters.updates || filters.archive) && !query) return failure("products", new FlareplanError("E_VALIDATION", { path: "query", expected: "a search term for current announcements" }));
-    return invoke(options, "products", [
+    return invoke({ ...options, signal }, "products", [
       ...(query ? ["search", `--query=${query}`] : ["list"]), ...offline, ...updatesArgs(filters),
       ...(offset === undefined ? [] : [`--offset=${offset}`]), ...(limit === undefined ? [] : [`--limit=${limit}`]),
     ]);
@@ -104,9 +104,9 @@ export function createServer(options: McpOptions) {
   tool("compare", "Compare evidence for up to five product slugs. A matching phrase alone does not verify a capability.", z.strictObject({
     products: z.array(slug).min(1).max(5).refine((slugs) => new Set(slugs).size === slugs.length), query: query.optional(),
     verify: z.boolean().optional().describe("Recheck catalog quotations for the inferred capabilities and documented gaps. Requires query and network access."),
-  }), true, network, async ({ products, query, verify }) => {
+  }), true, network, async ({ products, query, verify }, signal) => {
     if (verify && !network) return failure("compare", new FlareplanError("E_NOT_ALLOWED", { expected: "a server started with --allow-network to verify catalog evidence" }));
-    return invoke(options, "products", ["compare", ...offline, ...(verify ? ["--verify"] : []), ...(query ? [`--query=${query}`] : []), "--", ...products]);
+    return invoke({ ...options, signal }, "products", ["compare", ...offline, ...(verify ? ["--verify"] : []), ...(query ? [`--query=${query}`] : []), "--", ...products]);
   });
 
   if (options.repo && !options.adviceOnly) {
@@ -160,11 +160,11 @@ export function createServer(options: McpOptions) {
     }
   }
   server.setRequestHandler("tools/list", () => ({ tools: [...tools.values()].map((tool) => tool.definition) }));
-  server.setRequestHandler("tools/call", async (request) => {
+  server.setRequestHandler("tools/call", async (request, ctx) => {
     const selected = tools.get(request.params.name);
     if (!selected) throw new ProtocolError(ProtocolErrorCode.InvalidParams, "Unknown or unavailable FlarePlan tool.");
     try {
-      return await selected.run(request.params.arguments ?? {});
+      return await selected.run(request.params.arguments ?? {}, ctx.mcpReq.signal);
     } catch {
       return failure("mcp", new FlareplanError("E_INTERNAL"));
     }

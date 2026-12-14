@@ -357,7 +357,7 @@ it("keeps role matches local to visible evidence without joining phrases or citi
   expect(result.sources.find(s => s.source === "blog")?.matched).toBe(1);
 });
 
-it("reserves an archive match for a role even if many familiar product slugs are newer", async () => {
+it.each([false, true])("reserves an archive match for the query or a role among newer familiar posts (role: %s)", async byRole => {
   const old = site + "z-archive-waveforms/";
   const articles = Array.from({ length: 27 }, (_, i) => site + "common-" + i + "/");
   const sitemap = site + "sitemap-posts.xml";
@@ -369,13 +369,112 @@ it("reserves an archive match for a role even if many familiar product slugs are
     ...Object.fromEntries(articles.map(url => [url, "# New release\n\nOther projects." + metadata(url)])),
     [old]: "# New release\n\nArchive waveforms automatically." + metadata(old),
   });
-  const result = await recentOptions(fetch, [], "Which options?", {
-    ...options, archive: true, topics: ["common"], roles: ["archive waveforms"],
+  const result = await recentOptions(fetch, [], byRole ? "Which options?" : "archive waveforms", {
+    ...options, archive: true, topics: ["common"], roles: byRole ? ["archive waveforms"] : [],
   });
   expect(result.sources.find(s => s.source === "blog")?.archive).toMatchObject({
     articles_requested: 24, articles_read: 24, articles_unread: 4, next_page: 2,
   });
-  expect(result.leads).toMatchObject([{ source: "blog", role_indexes: [0], product_ids: [] }]);
+  expect(result.leads).toMatchObject([{ source: "blog", role_indexes: byRole ? [0] : [], product_ids: [] }]);
+});
+
+it.each([
+  ["D1", "D1の新機能は？"], ["D1", "What is new in D1?"], ["KV", "KV updates"], ["R2", "R2"],
+  ["K2", "K2の最新情報"], ["WAF", "Latest WAF changes"], ["D1", "What changed in D1?"],
+  ["D1", "D1に新しい機能はある？"],
+])("finds releases for the named product %s in %s without inferring a capability", async (name, query) => {
+  const p = product(name.toLowerCase(), name);
+  const fetch = fixtureFetcher({
+    ...pages,
+    [BLOG]: feed(item("new", name + " now supports a new feature"), item("model", name + ".3 is available"),
+      item("compound", name + "-dev is available"), item("lookup", "STORE_" + name + " now supports an update"),
+      item("unrelated", "My" + name + " now supports an update"), item("story", "Growth", "We also use " + name + ".")),
+    [CHANGELOG]: post(1, name + " adds a capability") + "[" + name + "](" + p.url + ")\n\nDetails." + metadata(CHANGELOG),
+  });
+  const result = await recentOptions(fetch, [p], query, options);
+  expect(result.leads).toMatchObject(["changelog", "blog"].map(source => ({
+    source, matched_in: "title", product_ids: [p.slug], relevance: "product", direct_match: false,
+  })));
+  expect(result.sources.find(s => s.source === "blog")?.matched).toBe(1);
+});
+
+it.each(["D1.3", "MyD1", "new D1-beta", "without D1", "no D1 updates", "D1以外の新機能", "D1は不要", "AI", "API"])(
+  "does not expand an excluded or unrelated identifier into a release search for %s", async query => {
+    const fetch = fixtureFetcher({ ...pages, [BLOG]: feed(item("change", "D1 adds a capability"), item("ai", "AI adds a model"),
+      item("api", "API adds a capability")) });
+    const result = await recentOptions(fetch, [product("d1", "D1"), product("ai", "AI"), product("api", "API")], query, options);
+    expect(result.leads).toEqual([]);
+  });
+
+it.each(["R2 updates without D1 and KV", "D1以外でR2の新機能は？", "R2 changes, no account access",
+  "R2 release, skip D1", "D1は使用しません。R2の最新情報は？", "D1もKVも使わない。R2の更新は？",
+  "R2 updates except for D1 and KV", "R2の最新情報を。D1とKVは除く", "D1とKVを除きR2の更新を調べて", "R2の最新情報。D1とKVは対象外"])(
+  "keeps an explicit update request when a different subject is excluded in %s", async query => {
+    const products = ["D1", "KV", "R2"].map(name => product(name.toLowerCase(), name));
+    const blog = feed(...products.map(p => item(p.slug, p.name + " adds a feature")));
+    const result = await recentOptions(fixtureFetcher({ ...pages, [BLOG]: blog }), products, query, options);
+    expect(result.leads).toMatchObject([{ product_ids: ["r2"], direct_match: false }]);
+  });
+
+it("keeps an ambiguous short name as a lead without resolving it to the documentation or sales listing", async () => {
+  const d1 = product("d1", "D1");
+  const fetch = fixtureFetcher({ ...pages, [BLOG]: feed(item("new", "D1 adds a feature")) });
+  const result = await recentOptions(fetch, [d1, { ...twin, name: "D1", slug: "product:d1" }], "D1の更新", options);
+  expect(result.leads).toMatchObject([{ product_ids: [], direct_match: false }]);
+});
+
+const other = product("other", "Another Vault");
+const anchor = (p: IndexedProduct) => '<a href="' + p.url + '">' + p.name + "</a>";
+const linkedJob = anchor(orbit) + " can archive waveforms.";
+it.each([
+  ["Another Vault launches today", linkedJob],
+  ["New launch", "Another Vault and " + linkedJob],
+  ["New launch", "Another Vault can archive waveforms. To manage access, use " + anchor(orbit) + "."],
+  ["New launch", "The system can archive waveforms. Use " + anchor(orbit) + " for access."],
+  ["New launch", "We can archive waveforms and grant access with " + anchor(orbit) + "."],
+  ["New launch", anchor(orbit) + " manages access and a different system can archive waveforms."],
+  ["New launch", "<p>See " + anchor(orbit) + " for access.</p><p>Archive waveforms.</p>"],
+  ["New launch", "<p>Use " + anchor(orbit) + " for access</p><p>Archive waveforms</p>"],
+  ["New launch", "<p>Archive waveforms</p><p>Use " + anchor(orbit) + " for access</p>"],
+  ["New launch", anchor(other) + " and " + linkedJob],
+  ["New launch", anchor(orbit) + " Background.".repeat(35) + " Archive waveforms."],
+  ["New launch", linkedJob.replace(orbit.name, "Something else")],
+  ["New launch", anchor(orbit) + " can normalize polarization."],
+  ["New launch", anchor(orbit) + " can normalize polarization.", "archive waveforms and normalize polarization"],
+] as const)(
+  "keeps the matching summary when the body cannot identify one provider for that job (%#)", async (title, body, query: string = "archive waveforms") => {
+    const entry = item("story", title, body).replace("<content:", "<description>A way to archive waveforms.</description><content:");
+    const fetch = fixtureFetcher({ ...pages, [BLOG]: feed(entry) });
+    const otherTwin = { ...twin, name: other.name, slug: "product:other", url: "https://www.cloudflare.com/products/other/" };
+    const result = await recentOptions(fetch, [orbit, other, otherTwin], query, { ...options, roles: ["normalize polarization"] });
+    expect(result.leads).toMatchObject([{ matched_in: "excerpt", direct_role_indexes: [] }]);
+    expect(result.leads[0]!.product_links.some(l => l.in_passage)).toBe(false);
+  });
+
+it.each([linkedJob, "We can archive waveforms with " + anchor(orbit) + ".", "Use " + anchor(orbit) + " to archive waveforms.",
+  anchor(orbit) + " now lets you archive waveforms.", anchor(orbit) + " can now archive waveforms."])(
+  "allows the anchor itself to disambiguate identical documentation and sales names in one sentence (%#)", async body => {
+    const entry = item("story", "New service", body).replace("<content:", "<description>A way to archive waveforms.</description><content:");
+    const fetch = fixtureFetcher({ ...pages, [BLOG]: feed(entry) });
+    const result = await recentOptions(fetch, [orbit, twin], "archive waveforms", options);
+    expect(result.leads).toMatchObject([{ matched_in: "body", product_links: [{ product: "orbit", in_passage: true }] }]);
+  });
+
+it("does not hide a second role from the summary to show one product link", async () => {
+  const entry = item("news", "New service", linkedJob)
+    .replace("<content:", "<description>Archive waveforms and normalize polarization.</description><content:");
+  const fetch = fixtureFetcher({ ...pages, [BLOG]: feed(entry) });
+  const result = await recentOptions(fetch, [orbit], "archive waveforms", { ...options, roles: ["normalize polarization"] });
+  expect(result.leads).toMatchObject([{ matched_in: "excerpt", direct_role_indexes: [0] }]);
+});
+
+it("preserves translated roles even when a direct match has a link in the body", async () => {
+  const summary = "We can archive waveforms, take screenshots and run sandboxed code with object storage.";
+  const entry = item("news", "New service", "Use " + anchor(orbit) + " to archive waveforms.")
+    .replace("<content:", "<description>" + summary + "</description><content:");
+  const result = await recentOptions(fixtureFetcher({ ...pages, [BLOG]: feed(entry) }), [orbit], "archive waveforms",
+    { ...options, roles: ["スクリーンショット"] });
+  expect(result.leads).toMatchObject([{ matched_in: "excerpt", role_indexes: [0], direct_role_indexes: [] }]);
 });
 
 it("does not turn an inflected common word into a product name", async () => {

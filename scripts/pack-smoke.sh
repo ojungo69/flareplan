@@ -19,7 +19,7 @@ T=$(mktemp -d)
 trap 'rm -rf "$T"' EXIT
 
 # The server embeds catalog JSON and clients copy the plugin tree. Reject even ignored local files.
-git -C "$REPO" ls-files --others -- plugin catalog .claude-plugin .agents/plugins > "$T/extra"
+git -C "$REPO" ls-files --others -- plugin catalog .claude-plugin .omp-plugin .agents/plugins > "$T/extra"
 [ ! -s "$T/extra" ] || die "untracked files in the catalog or plugin distribution"
 version=$(node -p 'require(process.argv[1]).version' "$REPO/package.json")
 server="flareplan-$version.mjs"
@@ -33,12 +33,13 @@ node "$REPO/scripts/mcp-pack-smoke.mjs" "$T/public/$server" "$T/mcp" "$version"
 (cd "$REPO" && pnpm build)
 pkg="$T/compiled"
 mkdir -p "$pkg/.agents"
-cp -R "$REPO"/dist "$REPO"/catalog "$REPO"/plugin "$REPO"/.claude-plugin "$pkg/"
+cp -R "$REPO"/dist "$REPO"/catalog "$REPO"/plugin "$REPO"/.claude-plugin "$REPO"/.omp-plugin "$pkg/"
 cp -R "$REPO"/.agents/plugins "$pkg/.agents/"
 cp "$REPO"/package.json "$REPO"/pnpm-lock.yaml "$pkg/"
 (cd "$pkg" && pnpm install --offline --prod --frozen-lockfile --ignore-scripts)
 for f in dist/cli.js dist/mcp.js dist/hooks/run.js dist/collect/code/parse-worker.js dist/protocol/run-inputs-worker.js \
-  .agents/plugins/marketplace.json .claude-plugin/marketplace.json plugin/plugin.json plugin/.claude-plugin/plugin.json \
+  .agents/plugins/marketplace.json .claude-plugin/marketplace.json .omp-plugin/marketplace.json \
+  plugin/plugin.json plugin/.claude-plugin/plugin.json \
   plugin/.antigravity-plugin/plugin.json plugin/.mcp.json plugin/mcp.json plugin/mcp_config.json plugin/prepare.mjs \
   plugin/release.txt plugin/scripts/start-mcp plugin/assets/logo.png plugin/skills/flareplan/references/project.md \
   plugin/skills/flareplan/SKILL.md plugin/hooks/claude.json plugin/scripts/flareplan plugin/scripts/flareplan-hook plugin/scripts/flareplan-mcp; do
@@ -53,6 +54,7 @@ for mcp in "$pkg/dist/mcp.js" "$pkg/plugin/scripts/flareplan-mcp"; do
   node "$REPO/scripts/mcp-pack-smoke.mjs" "$mcp" "$T/mcp" "$version"
 done
 node "$pkg/plugin/prepare.mjs" "$T/local plugins" --claude-hooks
+[ ! -e "$T/local plugins/.omp-plugin" ] || die "the public OMP catalog would override this prepared copy"
 node "$REPO/scripts/mcp-pack-smoke.mjs" "$T/local plugins/plugin/mcp.json" "$T/mcp" "$version" "$pkg/dist/mcp.js"
 
 export FLAREPLAN_HOME="$T/home"

@@ -6,7 +6,7 @@
 
 **いつもの構成から漏れるCloudflareの選択肢を見つける。** FlarePlanは、今の構成をどこまで残せるか、新しい製品を組み合わせると何が変わるかを比較するOSSです。プロジェクトの要件と契約プランを、公式資料や新しい発表と照らし合わせます。
 
-**Codex、Claude Code、Grok Build、Antigravity** のプラグイン、ローカルMCP、CLIとして利用できます。Cloudflareの公式ツールと併用できる独立したプロジェクトです。
+**Codex、Claude Code、Grok Build、Antigravity、Oh My Pi（OMP）** のプラグイン、ローカルMCP、CLIとして利用できます。Cloudflareの公式ツールと併用できる独立したプロジェクトです。
 
 > AIアシスタントに今日のWeb情報と社内マニュアルの両方を検索させたい。AI Gatewayは導入済み。本番で使えるのは一般提供済みのサービスだけ。どこまで実現できる？
 
@@ -20,35 +20,42 @@
 
 macOSまたはLinux（glibc）で、使っているエージェントのコマンドを**1つだけ**実行します。
 Gitとインターネット接続が必要です。Node.jsの事前インストール、Cloudflareへのログイン、MCPの個別設定は不要です。
-[配布元とコード](https://github.com/ojungo69/flareplan/tree/v0.9.0/plugin)を確認してください。Grokのコマンドは信頼の承認を含みます。
+[配布元とコード](https://github.com/ojungo69/flareplan/tree/v0.10.0/plugin)を確認してください。Grokのコマンドは信頼の承認を含みます。
 導入済みの場合は、先に[旧版やローカル版からの切り替え](docs/mcp-clients.md#switch-installations)を確認してください。
 
 **Codex**
 
 ```sh
-codex plugin marketplace add ojungo69/flareplan@v0.9.0 && codex plugin add flareplan@flareplan
+codex plugin marketplace add ojungo69/flareplan@v0.10.0 && codex plugin add flareplan@flareplan
 ```
 
 **Claude Code**
 
 ```sh
-claude plugin install flareplan --marketplace 'https://github.com/ojungo69/flareplan.git#v0.9.0'
+claude plugin install flareplan --marketplace 'https://github.com/ojungo69/flareplan.git#v0.10.0'
 ```
 
 **Grok Build**
 
 ```sh
-grok plugin install 'ojungo69/flareplan@v0.9.0#plugin' --trust
+grok plugin install 'ojungo69/flareplan@v0.10.0#plugin' --trust
 ```
 
 **Antigravity CLI**
 
 ```sh
-agy plugin install https://github.com/ojungo69/flareplan/tree/v0.9.0/plugin
+agy plugin install https://github.com/ojungo69/flareplan/tree/v0.10.0/plugin
+```
+
+**Oh My Pi（OMP）**
+
+```sh
+omp plugin marketplace add https://raw.githubusercontent.com/ojungo69/flareplan/v0.10.0/.omp-plugin/marketplace.json && omp plugin install flareplan@flareplan
 ```
 
 新しいセッションを開き、上の例に「**FlarePlanで調べて**」を添えて依頼してください。
 利用中の製品と分かっているプランを伝えると、新しい発表も含めて比較できます。
+OMPでスキルだけが見えるときは、接続完了後に `/mcp test flareplan:flareplan` で確認できます。
 
 初回はGitHubとnodejs.orgからサーバーと専用のNode.jsを自動取得します。合計約57〜62 MBです。
 プラグインに記録したSHA-256と照合し、2回目からはほかのエージェントでも再利用します。
@@ -57,7 +64,7 @@ agy plugin install https://github.com/ojungo69/flareplan/tree/v0.9.0/plugin
 ## プロジェクトを指定する場合とCLIを使う場合
 
 ほかのMCPクライアントで公開情報を調べるには、Node.js 22.18以降で[単体のMCPサーバー](docs/mcp-clients.md#standalone-mcp-server)を使えます。
-[GitHubリリース](https://github.com/ojungo69/flareplan/releases/tag/v0.9.0)の `flareplan-0.9.0.mjs` を `SHA256SUMS` で照合してから登録します。
+[GitHubリリース](https://github.com/ojungo69/flareplan/releases/tag/v0.10.0)の `flareplan-0.10.0.mjs` を `SHA256SUMS` で照合してから登録します。
 CLIや特定のプロジェクトの読み取りには、[ソース版](docs/mcp-clients.md#install-from-a-source-tag)を使います。
 
 <details>
@@ -66,7 +73,7 @@ CLIや特定のプロジェクトの読み取りには、[ソース版](docs/mcp
 Node.js 22.18以降とpnpm 12.28.0を使います。最後のコマンドは同梱の資料で比較します。プロジェクトの指定もAPIキーも不要です。
 
 ```sh
-git clone --depth 1 --branch v0.9.0 https://github.com/ojungo69/flareplan.git
+git clone --depth 1 --branch v0.10.0 https://github.com/ojungo69/flareplan.git
 cd flareplan
 pnpm install --frozen-lockfile
 node src/cli.ts recommend \
@@ -112,6 +119,7 @@ node plugin/prepare.mjs "$PLUGIN_PACKAGE" --advice-repo /absolute/path/to/projec
 | Claude Code | `claude plugin marketplace add "$PLUGIN_PACKAGE"` の後に `claude plugin install flareplan@flareplan` |
 | Grok Build | `grok plugin install "$PLUGIN_PACKAGE/plugin" --trust` |
 | Antigravity CLI | `agy plugin install "$PLUGIN_PACKAGE/plugin"` |
+| Oh My Pi | `omp plugin marketplace add "$PLUGIN_PACKAGE" && omp plugin install flareplan@flareplan` |
 
 Grokのコマンドは生成先を信頼済みとして登録します。ソースとNode.jsは移動せず、ローカルのパスが入った生成物は非公開にしてください。[クライアントごとの設定、更新と任意のフック](docs/mcp-clients.md)
 
@@ -124,6 +132,8 @@ Grokのコマンドは生成先を信頼済みとして登録します。ソー�
 > 要望を役割に分けて、今ある構成を生かす案と新しい選択肢を比較して。役割ごとに、ほかの部分を変えずに置き換えられるか、公式ブログと変更履歴に新しい発表があるかを調べて。自分のプランでの制限、出典、採用を見送る条件も教えて。
 
 初期設定では公開情報を調べます。既存のプロジェクトも調べるには、上の読み取り専用の設定を使い、Workersのプランとゾーンのプランを分けて伝えてください。公式の対応表だけでは、実際の契約状況や残りの利用枠までは分かりません。
+
+**「K2の最新情報は？」** のように、製品名だけ分かっていれば新機能の名前を知らなくても調べられます。[5つの質問で旧版と比較した結果](docs/eval/product-coverage.md#short-product-names-in-update-requests)
 
 オンラインでは[開発者向けの索引](https://developers.cloudflare.com/directory/)、[販売製品](https://www.cloudflare.com/products/)、[公式ブログ](https://blog.cloudflare.com/)、[変更履歴](https://developers.cloudflare.com/changelog/)、[Wranglerのリリース](https://github.com/cloudflare/workers-sdk/blob/main/packages/wrangler/CHANGELOG.md)を調べます。新しい掲載項目はFlarePlanの次のリリースを待たずに検索できます。発表をきっかけに候補を調べ、採用の可否は別に確認します。一度に読める範囲には限りがあり、調べきれない部分も表示します。
 
@@ -151,7 +161,10 @@ flareplan products search --query "control plane" --archive --json
 
 `--verify` は、候補の機能や制約の根拠にした引用を公式ページで再確認します。成立条件、鮮度（`freshness`）、人の確認待ち（`needs_review`）をそれぞれ確認してください。引用が現在も有効でも、自分の契約や実装で使えるかは別途確認が必要です。
 
-候補が少ないときは、やりたいことを短い英語でもう一度検索してください。[独立に作った日英28件の評価](docs/eval/product-coverage.md#shortlist-quality)では、想定した製品が上位5件に入ったのは20件でした。短い英語でも検索すると、どちらかの上位5件に入ったのは24件です。この数字は候補を探す性能を表します。
+候補が少ないときは、やりたいことを短い英語でもう一度検索してください。たとえば「一括リダイレクト」や `Bulk Redirects` から
+[Rules](https://developers.cloudflare.com/rules/url-forwarding/) を見つけ、一覧を登録する方法と条件で転送する方法を比較できます。
+[日英の公開例28件](docs/eval/product-coverage.md#shortlist-quality)のうち、想定した製品が上位5件に入ったのは元の質問で21件、
+短い英語の検索も併用すると25件でした。見落とした1件を改善に使った後の再測定です。
 
 ### 自分のプロジェクトとプランで比較する
 
@@ -310,7 +323,7 @@ flareplan report --format html > report.html             # JavaScript の無い 
 
 ```json
 {
-  "flareplan": "0.9.0",
+  "flareplan": "0.10.0",
   "schema_version": 1,
   "command": "check",
   "ok": true,

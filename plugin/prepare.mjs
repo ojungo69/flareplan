@@ -53,6 +53,7 @@ function bundle(repo, withHooks) {
   const files = new Map();
   const icon = "plugin/assets/logo.png";
   files.set(icon, readFileSync(join(root, icon)));
+  // OMP falls back to the relative Claude catalog here. Its public catalog would fetch another copy.
   for (const file of [
     ".agents/plugins/marketplace.json", ".claude-plugin/marketplace.json",
     "plugin/plugin.json", "plugin/.antigravity-plugin/plugin.json", "plugin/skills/flareplan/SKILL.md",

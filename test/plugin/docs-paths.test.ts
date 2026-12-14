@@ -17,8 +17,20 @@ it.each(["README.md", "README.ja.md", "plugin/README.md", "docs/mcp-clients.md"]
     expect(first).toContain("claude plugin install flareplan --marketplace '" + git + ".git#v" + version + "'");
     expect(first).toContain("grok plugin install '" + repo + "@v" + version + "#plugin' --trust");
     expect(first).toContain("agy plugin install " + git + "/tree/v" + version + "/plugin");
+    const omp = "https://raw.githubusercontent.com/" + repo + "/v" + version + "/.omp-plugin/marketplace.json";
+    expect(first).toContain("omp plugin marketplace add " + omp + " && omp plugin install flareplan@flareplan");
   },
 );
+
+it("covers OMP's server name, incomplete displays and the separate manual MCP path", () => {
+  const guide = doc("docs/mcp-clients.md");
+  expect(guide).toContain("/mcp test flareplan:flareplan");
+  expect(guide).toContain("/mcp add flareplan-public --scope user -- flareplan-mcp --allow-network");
+  const skill = doc("plugin/skills/flareplan/SKILL.md");
+  expect(skill).toContain("flareplan:flareplan");
+  expect(skill).toContain("result.text");
+  expect(skill).toContain("result.hasError");
+});
 
 it("checks the public server before running the versioned file as a manual MCP server", () => {
   const steps = doc("CONTRIBUTING.md");
@@ -41,6 +53,7 @@ it("shows how to replace the old marketplace before registering a same-name loca
     "codex plugin remove flareplan@flareplan", "codex plugin marketplace remove flareplan",
     "claude plugin uninstall flareplan@flareplan --keep-data", "claude plugin marketplace remove flareplan --scope user",
     "grok plugin uninstall flareplan --keep-data", "agy plugin uninstall flareplan",
+    "omp plugin uninstall flareplan@flareplan && omp plugin marketplace remove flareplan",
   ]) expect(section).toContain(command);
   expect(guide.split("## Register the native plugin")[1]).toContain("#switch-installations");
   const local = doc("plugin/README.md");
@@ -81,6 +94,7 @@ it.each(["README.md", "README.ja.md", "plugin/README.md", "docs/mcp-clients.md"]
     expect(content).toContain('PLUGIN_PACKAGE="$PWD/.local-plugins-advice"');
     expect(content).toContain('node plugin/prepare.mjs "$PLUGIN_PACKAGE" --advice-repo');
     for (const client of ["codex", "claude"]) expect(content).toContain(client + ' plugin marketplace add "$PLUGIN_PACKAGE"');
+    expect(content).toContain('omp plugin marketplace add "$PLUGIN_PACKAGE" && omp plugin install flareplan@flareplan');
     for (const client of ["grok", "agy"]) expect(content).toContain(client + ' plugin install "$PLUGIN_PACKAGE/plugin"');
   },
 );

@@ -6,6 +6,25 @@ All notable changes to FlarePlan are recorded here. The format follows
 
 ## [Unreleased]
 
+## [0.10.0] - 2026-12-14
+
+### Added
+
+- Install the FlarePlan skill and local MCP server in [Oh My Pi](docs/mcp-clients.md#add-the-plugin).
+  The marketplace pins the plugin directory to the release tag. A prepared copy can use a
+  project you explicitly select.
+
+### Fixed
+
+- Look for the original requirement in official Blog archive URLs, even when no role or
+  familiar product matches. Recognize short names such as D1 in requests for updates.
+- Find Rules from searches for Single Redirects, Bulk Redirects or URL forwarding in English
+  and Japanese. Keep access and suitability open for review.
+- Keep a visible product link when a Blog summary repeats a matching passage in the body.
+  A link provides a lead for verification. It cannot establish a product's suitability.
+- Stop public research requests when the client cancels a tool call. Other calls keep running.
+- Reuse a verified server file after an interrupted runtime download.
+
 ## [0.9.0] - 2026-12-14
 
 ### Changed
@@ -550,7 +569,8 @@ The first release.
   `unknown` for account listings older than 7 days in every rule
   (`docs/superpowers/specs/2026-12-10-decisions.md`).
 
-[Unreleased]: https://github.com/ojungo69/flareplan/compare/v0.9.0...HEAD
+[Unreleased]: https://github.com/ojungo69/flareplan/compare/v0.10.0...HEAD
+[0.10.0]: https://github.com/ojungo69/flareplan/compare/v0.9.0...v0.10.0
 [0.9.0]: https://github.com/ojungo69/flareplan/compare/v0.8.0...v0.9.0
 [0.8.0]: https://github.com/ojungo69/flareplan/compare/v0.7.0...v0.8.0
 [0.7.0]: https://github.com/ojungo69/flareplan/compare/v0.6.0...v0.7.0
