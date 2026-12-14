@@ -1,5 +1,5 @@
 import { spawnSync } from "node:child_process";
-import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
+import { copyFileSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, expect, it } from "vitest";
@@ -43,28 +43,39 @@ it("uses the selected runtime name for a Codex launcher without env on Windows",
   }
 });
 
-it("prepares Windows Claude hooks without a POSIX shell and passes hook paths as single arguments", () => {
+it("pins Windows hooks to the preparing installation and ignores any path supplied at invocation", () => {
+  const install = join(cwd, "copy #1 & 2");
+  for (const name of ["plugin", ".agents/plugins", ".claude-plugin"]) cpSync(join(root, name), join(install, name), { recursive: true });
+  symlinkSync(join(root, "node_modules"), join(install, "node_modules"), "junction");
+  mkdirSync(join(install, "dist/hooks"), { recursive: true });
+  writeFileSync(join(install, "package.json"), '{"type":"module"}');
+  writeFileSync(join(install, "dist/mcp.js"), "");
+  const entry = join(install, "dist/hooks/run.js");
+  writeFileSync(entry, "export function runFromStdin() { process.stdin.pipe(process.stdout); }");
+  const other = join(cwd, "another program.mjs");
+  writeFileSync(other, 'process.stdout.write("other")');
   const result = spawnSync(process.execPath, ["--input-type=module", "-e", `
     Object.defineProperty(process, "platform", { value: "win32" });
     await import("node:url").then(m => import(m.pathToFileURL(process.argv[1]).href));
-  `, prepare, "windows copy", "--claude-hooks"], { cwd, env: { PATH: "", HOME: cwd }, encoding: "utf8" });
+  `, join(install, "plugin/prepare.mjs"), "windows copy", "--claude-hooks"], {
+    cwd, env: { PATH: "", HOME: cwd }, encoding: "utf8",
+  });
   expect(result.status).toBe(0);
   const dir = join(cwd, "windows copy/plugin");
   const { hooks } = json(join(dir, "hooks/claude.json"));
   for (const type of ["SessionStart", "PostToolUse"]) {
     const [hook] = hooks[type][0].hooks;
     expect(hook.command).toBe(process.execPath);
-    expect(hook.args).toEqual(["${CLAUDE_PLUGIN_ROOT}/hooks/quiet.mjs", join(root, "src/hooks/run.ts")]);
     const script = hook.args[0].replace("${CLAUDE_PLUGIN_ROOT}", dir);
-    const invoke = (file: string) => spawnSync(hook.command, [script, file], {
+    const invoke = (...extra: string[]) => spawnSync(hook.command, [script, ...extra], {
       input: "{}", encoding: "utf8", cwd, env: { HOME: cwd, PATH: "" },
     });
-    expect(invoke(join(cwd, "missing entry.js"))).toMatchObject({ status: 0, stdout: "", stderr: "" });
-    // A successful child must still receive stdin and return its output.
-    const fixture = join(cwd, "echo & spaces.mjs");
-    writeFileSync(fixture, "process.stdin.pipe(process.stdout);");
-    expect(invoke(fixture)).toMatchObject({ status: 0, stdout: "{}", stderr: "" });
+    expect(invoke(other)).toMatchObject({ status: 0, stdout: "{}", stderr: "" });
+    expect(hook.args).toEqual(["${CLAUDE_PLUGIN_ROOT}/hooks/quiet.mjs"]);
+    expect(invoke()).toMatchObject({ status: 0, stdout: "{}", stderr: "" });
   }
+  rmSync(entry);
+  expect(run(join(dir, "hooks/quiet.mjs"))).toMatchObject({ status: 0, stdout: "", stderr: "" });
 });
 
 it("explains the required new directory and rejects extra arguments without writing", () => {
@@ -152,13 +163,12 @@ it("adds Claude hooks only on request and pins their host runtime outside the co
     const windows = process.platform === "win32";
     const launch: string[] = [command.command, ...command.args];
     if (windows) {
-      expect(launch).toEqual([process.execPath, "${CLAUDE_PLUGIN_ROOT}/hooks/quiet.mjs", entry]);
-      launch[1] = join(dir, "hooks/quiet.mjs");
-    } else {
-      expect(launch.slice(-2)).toEqual([process.execPath, entry]);
+      expect(launch).toEqual([process.execPath, "${CLAUDE_PLUGIN_ROOT}/hooks/quiet.mjs"]);
+      expect(existsSync(join(dir, "hooks/quiet.mjs"))).toBe(true);
+      continue;
     }
-    // On Windows the client must be able to start the selected runtime itself.
-    for (const missing of windows ? [entry] : [entry, process.execPath]) {
+    expect(launch.slice(-2)).toEqual([process.execPath, entry]);
+    for (const missing of [entry, process.execPath]) {
       const [file, ...args] = launch.map(value =>
         value === missing ? join(cwd, "was here $(touch selected)") : value);
       const result = spawnSync(file!, args, { cwd, input: "{}", encoding: "utf8", env: { PATH: "/bin:/usr/bin", HOME: cwd } });

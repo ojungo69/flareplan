@@ -2,6 +2,7 @@
 import { mkdirSync, readFileSync, realpathSync, statSync, writeFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { basename, dirname, join } from "node:path";
+import { pathToFileURL } from "node:url";
 
 const root = join(import.meta.dirname, "..");
 const runtime = process.versions.bun ? "bun" : "node";
@@ -10,9 +11,16 @@ const json = (value) => JSON.stringify(value, null, 2) + "\n";
 
 function hookLauncher(files, entry) {
   if (process.platform === "win32") {
-    const helper = "plugin/hooks/quiet.mjs";
-    files.set(helper, read(helper));
-    return { command: process.execPath, args: ["${CLAUDE_PLUGIN_ROOT}/hooks/quiet.mjs", entry] };
+    // Bind the module from this installation when preparing the copy. No runtime argument selects code.
+    const url = JSON.stringify(pathToFileURL(entry).href);
+    files.set("plugin/hooks/quiet.mjs", `try {
+  const { runFromStdin } = await import(${url});
+  await runFromStdin();
+} catch {
+  process.exit(0);
+}
+`);
+    return { command: process.execPath, args: ["${CLAUDE_PLUGIN_ROOT}/hooks/quiet.mjs"] };
   }
   // A moved runtime must stay silent. Paths are separate arguments, never shell text.
   return { command: "/bin/sh", args: ["-c", '"$1" "$2" 2>/dev/null || :', "flareplan-hook", process.execPath, entry] };

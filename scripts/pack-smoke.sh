@@ -24,7 +24,7 @@ for f in LICENSE NOTICE README.md README.ja.md docs/mcp-clients.md package.json 
   .agents/plugins/marketplace.json .claude-plugin/marketplace.json plugin/plugin.json plugin/.claude-plugin/plugin.json \
   plugin/.antigravity-plugin/plugin.json plugin/.mcp.json plugin/mcp.json plugin/mcp_config.json plugin/prepare.mjs \
   plugin/release.txt plugin/scripts/start-mcp plugin/assets/logo.png plugin/skills/flareplan/references/project.md \
-  plugin/skills/flareplan/SKILL.md plugin/hooks/claude.json plugin/hooks/quiet.mjs plugin/scripts/flareplan plugin/scripts/flareplan-hook plugin/scripts/flareplan-mcp; do
+  plugin/skills/flareplan/SKILL.md plugin/hooks/claude.json plugin/scripts/flareplan plugin/scripts/flareplan-hook plugin/scripts/flareplan-mcp; do
   grep -Fqx "$f" "$T/files.txt" || { echo "pack-smoke: the tarball lacks $f" >&2; missing=1; }
 done
 for f in "$REPO"/catalog/*.json; do
