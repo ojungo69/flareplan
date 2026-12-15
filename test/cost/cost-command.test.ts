@@ -1,5 +1,6 @@
 import { execFileSync } from "node:child_process";
-import { mkdir, mkdtemp, symlink, writeFile } from "node:fs/promises";
+import { existsSync } from "node:fs";
+import { mkdir, mkdtemp, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, relative } from "node:path";
 import { beforeEach, describe, expect, it } from "vitest";
@@ -57,8 +58,13 @@ async function register(projects: { repo: string; project: string; account_label
 }
 
 let base: string;
-beforeEach(async () => {
-  base = await mkdtemp(join(tmpdir(), "fp-cost-"));
+beforeEach(async ({ onTestFinished }) => {
+  const dir = await mkdtemp(join(tmpdir(), "fp-cost-"));
+  base = dir;
+  onTestFinished(() => {
+    expect(existsSync(dir)).toBe(false);
+  });
+  return () => rm(dir, { recursive: true, force: true });
 });
 
 describe("cost command", () => {
