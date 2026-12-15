@@ -3,12 +3,15 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { inheritanceTableDigest, loadInheritanceTable } from "../../src/collect/config/inheritance.ts";
+import { digest, type Digest } from "../../src/core/canonical.ts";
 import { type CheckCache, fileCheckCache, loadModel, ruleInputsDigest, runChecks } from "../../src/core/engine.ts";
 import { FlareplanError } from "../../src/core/errors.ts";
 import { openLedger } from "../../src/core/ledger.ts";
 import { resolveStateRoot, type StateRoot } from "../../src/core/paths.ts";
 import type { Model } from "../../src/core/schema/model.ts";
-import { result, type Rule } from "../../src/rules/types.ts";
+import { ALL_RULES } from "../../src/rules/index.ts";
+import { type ModelPart, result, type Rule } from "../../src/rules/types.ts";
 
 const FIXTURE = fileURLToPath(new URL("../../fixtures/workers/booking-kv", import.meta.url));
 const NOW = "2026-12-06T12:00:00.000Z";
@@ -65,6 +68,21 @@ describe("ruleInputsDigest", () => {
     expect(ruleInputsDigest({ ...probe, version: 2 }, m)).not.toBe(d);
     expect(ruleInputsDigest(probe, { ...m, code: { ...m.code, digest: `sha256:${"2".repeat(64)}` } })).not.toBe(d);
   });
+  it("caches the bundled inheritance table digest and falls back for custom tables", async () => {
+    const m = await loadModel(root, { now: NOW });
+    const bundled = loadInheritanceTable();
+    expect(m.inheritance).toBe(bundled);
+    const bundledDigest = digest(bundled);
+    expect(inheritanceTableDigest(bundled)).toBe(bundledDigest);
+    expect(inheritanceTableDigest(bundled)).toBe(bundledDigest);
+
+    const custom = { ...bundled, wrangler_version: `${bundled.wrangler_version}-custom` };
+    expect(inheritanceTableDigest(custom)).toBe(digest(custom));
+    expect(inheritanceTableDigest(custom)).not.toBe(bundledDigest);
+
+    const inhRule: Rule = { ...probe, id: "test.inheritance", reads: ["inheritance"] };
+    expect(ruleInputsDigest(inhRule, { ...m, inheritance: custom })).not.toBe(ruleInputsDigest(inhRule, m));
+  });
 });
 
 describe("runChecks", () => {
@@ -78,6 +96,74 @@ describe("runChecks", () => {
     expect(first).toMatchObject([{ rule: "test.probe", reused: false }]);
     expect(second).toEqual(first.map((r) => ({ ...r, reused: true })));
     expect(second[0]?.inputs_digest).toBe(ruleInputsDigest(probe, m));
+  });
+
+  it("produces bit-for-bit identical digests to ruleInputsDigest across all rules", async () => {
+    const m = await loadModel(root, { now: NOW });
+    const seen = new Map<string, Digest>();
+    const cache: CheckCache = {
+      get: async (rule, d) => {
+        seen.set(rule, d);
+        return null;
+      },
+      put: async () => {},
+    };
+    const results = await runChecks(m, ALL_RULES, cache);
+    const expectedByRule = new Map(ALL_RULES.map((r) => [r.id, ruleInputsDigest(r, m)]));
+    for (const rule of ALL_RULES) {
+      expect(seen.get(rule.id)).toBe(expectedByRule.get(rule.id));
+    }
+    for (const r of results) {
+      expect(r.inputs_digest).toBe(expectedByRule.get(r.rule));
+    }
+  });
+
+  it("computes each referenced ModelPart digest at most once per runChecks call", async () => {
+    const m = await loadModel(root, { now: NOW });
+    const allParts: ModelPart[] = ["settings", "config", "code", "account", "requirements", "decisions", "obligation_tests", "facts", "catalog", "inheritance"];
+    const propByPart: Record<ModelPart, keyof Model> = {
+      settings: "settings",
+      config: "config",
+      code: "code",
+      account: "account",
+      requirements: "requirements",
+      decisions: "decisions",
+      obligation_tests: "obligationTests",
+      facts: "facts",
+      catalog: "catalog",
+      inheritance: "inheritance",
+    };
+    const track = () => {
+      const reads = Object.fromEntries(allParts.map((p) => [p, 0])) as Record<ModelPart, number>;
+      const tracked = { ...m } as Model;
+      for (const part of allParts) {
+        const prop = propByPart[part];
+        const value = m[prop];
+        Object.defineProperty(tracked, prop, {
+          enumerable: true,
+          get() {
+            reads[part]++;
+            return value;
+          },
+        });
+      }
+      return { tracked, reads };
+    };
+    const rules: Rule[] = [1, 2, 3].map((i) => ({ ...probe, id: `test.memo.${i}`, reads: allParts }));
+    const single = track();
+    ruleInputsDigest(rules[0]!, single.tracked);
+
+    const multi = track();
+    const hitCache: CheckCache = { get: async () => [], put: async () => {} };
+    await runChecks(multi.tracked, rules, hitCache);
+    expect(multi.reads).toEqual(single.reads);
+  });
+
+  it("still throws TypeError on duplicate entries in rule.reads", async () => {
+    const m = await loadModel(root, { now: NOW });
+    const dupRule: Rule = { ...probe, id: "test.dup", reads: ["code", "code"] };
+    const cache: CheckCache = { get: async () => [], put: async () => {} };
+    await expect(runChecks(m, [dupRule], cache)).rejects.toThrow(TypeError);
   });
 
   it("treats an unreadable or invalid cache entry as a miss", async () => {

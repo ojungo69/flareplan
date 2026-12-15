@@ -1,7 +1,9 @@
+import { type Digest, digest } from "../../core/canonical.ts";
 import { catalogFile } from "../../core/catalog-file.ts";
 import { InheritanceTable } from "../../core/schema/config.ts";
 
 let cached: InheritanceTable | undefined;
+let cachedDigest: Digest | undefined;
 
 /**
  * The wrangler key inheritance table: the vendored schema's notes merged with the doc facts (see
@@ -12,4 +14,10 @@ let cached: InheritanceTable | undefined;
 export function loadInheritanceTable(): InheritanceTable {
   cached ??= InheritanceTable.parse(catalogFile("wrangler-keys.json"));
   return cached;
+}
+
+/** Caches the digest of the bundled inheritance singleton; custom tables fall back to hashing directly. */
+export function inheritanceTableDigest(table: InheritanceTable): Digest {
+  if (table === cached) return (cachedDigest ??= digest(cached));
+  return digest(table);
 }
