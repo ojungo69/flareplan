@@ -230,3 +230,134 @@ describe("paginate strict completeness", () => {
     expect(items).toHaveLength(2);
   });
 });
+
+describe("paginate bounded concurrency", () => {
+  const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+
+  it("fetches pages 2..N concurrently under the concurrency limit and commits items in ascending page order", async () => {
+    let inFlight = 0;
+    let maxInFlight = 0;
+    const delays: Record<number, number> = { 1: 5, 2: 45, 3: 10, 4: 35, 5: 5, 6: 20 };
+    const t: Transport = {
+      kind: "fixture",
+      version: async () => null,
+      whoami: async () => ({ authenticated: true, accounts: [] }),
+      page: async (_op, p) => {
+        inFlight++;
+        maxInFlight = Math.max(maxInFlight, inFlight);
+        try {
+          await sleep(delays[p.page ?? 1] ?? 5);
+          const page = p.page!;
+          return {
+            kind: "ok",
+            items: kv(page === 6 ? 1 : 2, (page - 1) * 2),
+            info: { page, per_page: 2, total_pages: 6, total_count: 11 },
+          };
+        } finally {
+          inFlight--;
+        }
+      },
+    };
+    const { items, coverage } = await paginate(t, "kv.namespaces.list", P, { maxPages: 100, concurrency: 3 });
+    expect(inFlight).toBe(0);
+    expect(maxInFlight).toBeGreaterThan(1);
+    expect(maxInFlight).toBeLessThanOrEqual(3);
+    expect(coverage).toMatchObject({ status: "complete", pages_fetched: 6, pages_total: 6, reason: null });
+    expect(items.map((r) => ("id" in r ? r.id : ""))).toEqual(Array.from({ length: 11 }, (_, i) => `kv-${i}`));
+  });
+
+  it("reports the first failing page in ascending order even when a later page fails first", async () => {
+    let inFlight = 0;
+    const t: Transport = {
+      kind: "fixture",
+      version: async () => null,
+      whoami: async () => ({ authenticated: true, accounts: [] }),
+      page: async (_op, p) => {
+        const page = p.page!;
+        inFlight++;
+        try {
+          if (page === 1) {
+            return { kind: "ok", items: kv(2, 0), info: { page: 1, per_page: 2, total_pages: 3 } };
+          }
+          if (page === 2) {
+            // Finishes after page 3, but must still be the reported failure.
+            await sleep(40);
+            return { kind: "error", reason: "timeout", errorCodes: [] };
+          }
+          await sleep(5);
+          return { kind: "ok", items: kv(2, 4), info: { page: 99, per_page: 2, total_pages: 3 } };
+        } finally {
+          inFlight--;
+        }
+      },
+    };
+    const { items, coverage } = await paginate(t, "kv.namespaces.list", P, { maxPages: 100, concurrency: 2 });
+    expect(inFlight).toBe(0);
+    expect(coverage).toMatchObject({ status: "partial", reason: "timeout", pages_fetched: 1, pages_total: 3 });
+    expect(items).toHaveLength(2);
+  });
+
+  it("stops scheduling queued pages once an earlier page fails and awaits in-flight settlement", async () => {
+    let inFlight = 0;
+    const asked: number[] = [];
+    const t: Transport = {
+      kind: "fixture",
+      version: async () => null,
+      whoami: async () => ({ authenticated: true, accounts: [] }),
+      page: async (_op, p) => {
+        const page = p.page!;
+        asked.push(page);
+        inFlight++;
+        try {
+          if (page === 1) {
+            return { kind: "ok", items: kv(2, 0), info: { page: 1, per_page: 2, total_pages: 8 } };
+          }
+          if (page === 2) {
+            await sleep(5);
+            return { kind: "error", reason: "timeout", errorCodes: [] };
+          }
+          // Page 3 occupies the second concurrency slot while page 2 fails; pages 4..8 stay queued and must be skipped.
+          await sleep(40);
+          return { kind: "ok", items: kv(2, (page - 1) * 2), info: { page, per_page: 2, total_pages: 8 } };
+        } finally {
+          inFlight--;
+        }
+      },
+    };
+    const { items, coverage } = await paginate(t, "kv.namespaces.list", P, { maxPages: 100, concurrency: 2 });
+    expect(inFlight).toBe(0);
+    expect(coverage).toMatchObject({ status: "partial", reason: "timeout", pages_fetched: 1, pages_total: 8 });
+    expect(items).toHaveLength(2);
+    expect(asked).toEqual([1, 2, 3]);
+  });
+
+  it("keeps cursor-paginated operations strictly sequential per page", async () => {
+    let inFlight = 0;
+    let maxInFlight = 0;
+    const t: Transport = {
+      kind: "fixture",
+      version: async () => null,
+      whoami: async () => ({ authenticated: true, accounts: [] }),
+      page: async (_op, p) => {
+        inFlight++;
+        maxInFlight = Math.max(maxInFlight, inFlight);
+        try {
+          await sleep(10);
+          if (p.cursor === undefined) {
+            return { kind: "ok", items: [{ name: "b-1" }], info: { total_count: 3, cursor: "c-2" } };
+          }
+          if (p.cursor === "c-2") {
+            return { kind: "ok", items: [{ name: "b-2" }], info: { total_count: 3, cursor: "c-3" } };
+          }
+          return { kind: "ok", items: [{ name: "b-3" }], info: { total_count: 3 } };
+        } finally {
+          inFlight--;
+        }
+      },
+    };
+    const { items, coverage } = await paginate(t, "r2.buckets.list", P, { maxPages: 100, concurrency: 4 });
+    expect(maxInFlight).toBe(1);
+    expect(coverage).toMatchObject({ status: "complete", pages_fetched: 3, reason: null });
+    expect(items).toHaveLength(3);
+  });
+});

@@ -89,6 +89,130 @@ describe("takeAccountSnapshot", () => {
       reason: "target_unreachable",
     });
   });
+
+  it("runs active operations under a bounded concurrency limit, beats serial latency, and preserves identical accountDigest", async () => {
+    const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+    const makeDelayed = (delayMs: number) => {
+      let inFlight = 0;
+      let maxInFlight = 0;
+      let whoamiCalls = 0;
+      let lastPageEnd = 0;
+      let afterWhoamiStart = 0;
+      const base = fixtureTransport(BASIC, { profile: "default" });
+      const track = async <T>(fn: () => Promise<T>, isCfCall = true): Promise<T> => {
+        if (!isCfCall) return fn();
+        inFlight++;
+        maxInFlight = Math.max(maxInFlight, inFlight);
+        try {
+          await sleep(delayMs);
+          return await fn();
+        } finally {
+          inFlight--;
+        }
+      };
+      const t: Transport = {
+        kind: "fixture",
+        version: () => track(() => base.version()),
+        whoami: async () => {
+          whoamiCalls++;
+          const started = Date.now();
+          if (whoamiCalls >= 2) afterWhoamiStart = started;
+          return track(() => base.whoami());
+        },
+        page: async (op, p) => {
+          if (op === "workers.settings") return base.page(op, p);
+          const res = await track(() => base.page(op, p));
+          lastPageEnd = Math.max(lastPageEnd, Date.now());
+          return res;
+        },
+      };
+      return { t, stats: () => ({ inFlight, maxInFlight, whoamiCalls, lastPageEnd, afterWhoamiStart }) };
+    };
+
+    const parallel = makeDelayed(80);
+    const t0 = Date.now();
+    const parallelSnap = await takeAccountSnapshot(parallel.t, target, OpName.options, NOW);
+    const parallelMs = Date.now() - t0;
+
+    // 9 serial calls at 80ms each take >= 720ms; with concurrency 4 and version/whoami overlap this takes ~320ms.
+    expect(parallelMs).toBeLessThan(550);
+    expect(parallel.stats().inFlight).toBe(0);
+    expect(parallel.stats().maxInFlight).toBeGreaterThan(1);
+    expect(parallel.stats().maxInFlight).toBeLessThanOrEqual(4);
+    expect(parallel.stats().whoamiCalls).toBe(2);
+    expect(parallel.stats().afterWhoamiStart).toBeGreaterThanOrEqual(parallel.stats().lastPageEnd);
+
+    // Concurrency 1 produces the exact same digest, ID, operations order, and resources order.
+    const serial = makeDelayed(1);
+    const serialSnap = await takeAccountSnapshot(serial.t, target, OpName.options, NOW, { concurrency: 1 });
+    expect(serial.stats().maxInFlight).toBe(1);
+    expect(parallelSnap.digest).toBe(serialSnap.digest);
+    expect(parallelSnap.id).toBe(serialSnap.id);
+    expect(parallelSnap.resources).toEqual(serialSnap.resources);
+    expect(parallelSnap.operations.map((o) => o.op)).toEqual(serialSnap.operations.map((o) => o.op));
+
+    // Custom concurrency cap is respected.
+    const capped = makeDelayed(20);
+    await takeAccountSnapshot(capped.t, target, OpName.options, NOW, { concurrency: 2 });
+    expect(capped.stats().maxInFlight).toBe(2);
+  });
+
+  it("reuses a pre-fetched before identity, overlaps version with listings, and skips unreachable targets", async () => {
+    const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+    const before: Identity = { authenticated: true, accounts: [{ id: A }], principal: digestText("user@example.invalid") };
+    let whoamiCalls = 0;
+    let versionActiveDuringPage = false;
+    let versionRunning = false;
+    let pageCount = 0;
+    const t: Transport = {
+      kind: "fixture",
+      version: async () => {
+        versionRunning = true;
+        await sleep(30);
+        versionRunning = false;
+        return "1.0.0";
+      },
+      whoami: async () => {
+        whoamiCalls++;
+        return before;
+      },
+      page: async () => {
+        pageCount++;
+        if (versionRunning) versionActiveDuringPage = true;
+        await sleep(10);
+        return { kind: "ok", items: [], info: { page: 1, per_page: 100, total_pages: 1, total_count: 0 } };
+      },
+    };
+    const snap = await takeAccountSnapshot(t, target, ["workers.list", "kv.namespaces.list"], NOW, { before });
+    expect(snap.identity_consistent).toBe(true);
+    expect(snap.cf_version).toBe("1.0.0");
+    expect(whoamiCalls).toBe(1);
+    expect(versionActiveDuringPage).toBe(true);
+    expect(pageCount).toBe(2);
+
+    // An identity change after a reused before still marks every op skipped with identity_changed.
+    const changed = await takeAccountSnapshot(
+      { ...t, whoami: async () => ({ authenticated: true, accounts: [{ id: A }], principal: digestText("other@example.invalid") }) },
+      target,
+      ["workers.list"],
+      NOW,
+      { before },
+    );
+    expect(changed.identity_consistent).toBe(false);
+    expect(changed.resources).toEqual([]);
+    expect(changed.operations.every((o) => o.status === "skipped" && o.reason === "identity_changed")).toBe(true);
+
+    // An unreachable pre-fetched before executes zero page calls and zero whoami calls.
+    pageCount = 0;
+    whoamiCalls = 0;
+    const unreachable = await takeAccountSnapshot(t, target, ["workers.list", "kv.namespaces.list"], NOW, {
+      before: { authenticated: true, accounts: [{ id: "0000000000000000000000000000a002" }] },
+    });
+    expect(pageCount).toBe(0);
+    expect(whoamiCalls).toBe(0);
+    expect(unreachable.identity_consistent).toBe(false);
+    expect(unreachable.operations.every((o) => o.status === "skipped" && o.reason === "target_unreachable")).toBe(true);
+  });
 });
 
 describe("account snapshot store", () => {

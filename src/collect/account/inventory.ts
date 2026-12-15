@@ -2,7 +2,7 @@ import { type Digest, digest, digestText } from "../../core/canonical.ts";
 import { makeId } from "../../core/ids.ts";
 import { AccountSnapshot, type OpCoverage, type OpName, type Resource } from "../../core/schema/account.ts";
 import type { AccountTarget } from "./identity.ts";
-import { paginate } from "./paginate.ts";
+import { createLimiter, DEFAULT_ACCOUNT_CONCURRENCY, paginate } from "./paginate.ts";
 import type { Identity, Transport } from "./transport.ts";
 
 /**
@@ -53,26 +53,60 @@ const reaches = (i: Identity, accountId: string) => i.authenticated && i.account
 const sameIdentity = (a: Identity, b: Identity) =>
   a.principal === b.principal && a.accounts.length === b.accounts.length && a.accounts.every((x) => b.accounts.some((y) => y.id === x.id));
 
+export interface SnapshotOptions {
+  /** Pre-fetched sign-in identity from the same Transport and cf_profile immediately before snapshotting. */
+  before?: Identity;
+  /** Maximum concurrent transport calls across operations and pages (defaults to DEFAULT_ACCOUNT_CONCURRENCY). */
+  concurrency?: number;
+}
+
 /**
  * Lists `ops` for the target account (spec §8.2). The sign-in is checked before and after listing; if the
  * target is out of reach before (`target_unreachable`), or the signed-in principal or its accounts differ after
  * (`identity_changed`), nothing listed can be attributed to the target, so every operation is skipped and no
  * resource kept.
  */
-export async function takeAccountSnapshot(t: Transport, target: AccountTarget, ops: OpName[], now: string): Promise<AccountSnapshot> {
-  const cfVersion = await t.version();
-  const before = await t.whoami();
+export async function takeAccountSnapshot(
+  t: Transport,
+  target: AccountTarget,
+  ops: OpName[],
+  now: string,
+  options: SnapshotOptions = {},
+): Promise<AccountSnapshot> {
+  const limit = createLimiter(options.concurrency ?? DEFAULT_ACCOUNT_CONCURRENCY);
+  let cfVersion: string | null;
+  let before: Identity;
   let operations: OpCoverage[] = [];
   let resources: Resource[] = [];
   let consistent = false;
-  const reachable = reaches(before, target.accountId);
-  if (reachable) {
-    for (const op of ops) {
-      const { items, coverage } = await paginate(t, op, { accountId: target.accountId });
-      operations.push(coverage);
-      resources.push(...items);
+  let reachable: boolean;
+  if (options.before === undefined) {
+    [cfVersion, before] = await Promise.all([limit(() => t.version()), limit(() => t.whoami())]);
+    reachable = reaches(before, target.accountId);
+    if (reachable) {
+      const settled = await Promise.all(
+        ops.map((op) => paginate(t, op, { accountId: target.accountId }, { maxPages: 100, limit })),
+      );
+      operations = settled.map((r) => r.coverage);
+      resources = settled.flatMap((r) => r.items);
     }
-    const after = await t.whoami();
+  } else {
+    before = options.before;
+    reachable = reaches(before, target.accountId);
+    if (reachable) {
+      const [version, settled] = await Promise.all([
+        limit(() => t.version()),
+        Promise.all(ops.map((op) => paginate(t, op, { accountId: target.accountId }, { maxPages: 100, limit }))),
+      ]);
+      cfVersion = version;
+      operations = settled.map((r) => r.coverage);
+      resources = settled.flatMap((r) => r.items);
+    } else {
+      cfVersion = await limit(() => t.version());
+    }
+  }
+  if (reachable) {
+    const after = await limit(() => t.whoami());
     consistent = reaches(after, target.accountId) && sameIdentity(before, after);
   }
   if (!consistent) {
