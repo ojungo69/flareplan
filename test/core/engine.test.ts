@@ -108,6 +108,81 @@ describe("runChecks", () => {
     await runChecks({ ...m, code: { ...m.code, digest: `sha256:${"3".repeat(64)}` } }, [probe], cache);
     expect(new Set(seen).size).toBe(2);
   });
+
+  it("runs cache lookups concurrently while preserving deterministic rule order under staggered latency", async () => {
+    const m = await loadModel(root, { now: NOW });
+    const makeRule = (id: string): Rule => ({
+      ...probe,
+      id,
+      evaluate(model) {
+        const scope = { examined: [model.code.id], not_examined: [] };
+        return [result(this, { subject: id, status: "pass", freshness: "current", provenance: "observed", severity: "info", message: id, evidence: [], scope, actions: [] })];
+      },
+    });
+    const ruleA = makeRule("test.a");
+    const ruleB = makeRule("test.b");
+    const ruleC = makeRule("test.c");
+    const cachedB = ruleB.evaluate(m);
+
+    const delay = (ms: number) => new Promise((r) => setTimeout(r, ms));
+    const getDelays: Record<string, number> = { "test.a": 40, "test.b": 5, "test.c": 15 };
+    const putDelays: Record<string, number> = { "test.a": 30, "test.c": 5 };
+    let inFlight = 0;
+    let maxInFlight = 0;
+    const cache: CheckCache = {
+      async get(rule) {
+        inFlight++;
+        maxInFlight = Math.max(maxInFlight, inFlight);
+        await delay(getDelays[rule] ?? 0);
+        inFlight--;
+        return rule === "test.b" ? cachedB : null;
+      },
+      async put(rule) {
+        await delay(putDelays[rule] ?? 0);
+      },
+    };
+
+    const results = await runChecks(m, [ruleA, ruleB, ruleC], cache);
+    expect(maxInFlight).toBe(3);
+    expect(results.map((r) => ({ rule: r.rule, subject: r.subject, reused: r.reused }))).toEqual([
+      { rule: "test.a", subject: "test.a", reused: false },
+      { rule: "test.b", subject: "test.b", reused: true },
+      { rule: "test.c", subject: "test.c", reused: false },
+    ]);
+  });
+
+  it("evaluates each shared ModelPart digest at most once per runChecks call", async () => {
+    const m = await loadModel(root, { now: NOW });
+    let settingsReads = 0;
+    const tracked = Object.defineProperty({ ...m }, "settings", {
+      enumerable: true,
+      get() {
+        settingsReads++;
+        return m.settings;
+      },
+    }) as Model;
+    const makeRule = (id: string): Rule => ({
+      ...probe,
+      id,
+      reads: ["settings"],
+      evaluate() {
+        return [result(this, { subject: id, status: "pass", freshness: "current", provenance: "observed", severity: "info", message: id, evidence: [], scope: { examined: [], not_examined: [] }, actions: [] })];
+      },
+    });
+    const rules = [makeRule("test.s1"), makeRule("test.s2"), makeRule("test.s3")];
+    const results = await runChecks(tracked, rules, { get: async () => null, put: async () => {} });
+    expect(settingsReads).toBe(1);
+    expect(results.map((r) => r.inputs_digest)).toEqual(rules.map((r) => ruleInputsDigest(r, m)));
+  });
+
+  it("keeps bounded cache retention and no leftover temp files under concurrent puts", async () => {
+    const cache = fileCheckCache(root);
+    const digestOf = (i: number) => `sha256:${String(i).padStart(64, "0")}` as `sha256:${string}`;
+    await Promise.all(Array.from({ length: 30 }, (_, i) => cache.put("test.probe", digestOf(i), [])));
+    const left = await readdir(join(root.privateDir, "checks", "test.probe"));
+    expect(left.length).toBeLessThanOrEqual(20);
+    expect(left.every((n) => n.endsWith(".json"))).toBe(true);
+  });
 });
 
 describe("loadModel", () => {

@@ -154,6 +154,28 @@ describe("writeFileAtomic", () => {
     expect((await lstat(link)).isSymbolicLink()).toBe(true);
     expect(await readdir(repo)).toEqual(["x.json"]);
   });
+
+  it("writes with { sync: false }, preserving mode, atomic overwrite, and no temp files", async () => {
+    const file = join(outside, "cached.json");
+    await writeFileAtomic(file, "cached\n", 0o600, { sync: false });
+    expect(await readFile(file, "utf8")).toBe("cached\n");
+    expect((await stat(file)).mode & 0o777).toBe(0o600);
+    await writeFileAtomic(file, "updated\n", 0o600, { sync: false });
+    expect(await readFile(file, "utf8")).toBe("updated\n");
+    expect((await stat(file)).mode & 0o777).toBe(0o600);
+    expect(await readdir(outside)).toEqual(["cached.json"]);
+  });
+
+  it("refuses a symlinked final path with { sync: false } and leaves the target untouched", async () => {
+    const target = join(outside, "target.txt");
+    await writeFile(target, "original");
+    const link = join(repo, "x.json");
+    await symlink(target, link);
+    expect(await codeOf(writeFileAtomic(link, "evil", 0o600, { sync: false }))).toBe("E_SYMLINK");
+    expect(await readFile(target, "utf8")).toBe("original");
+    expect((await lstat(link)).isSymbolicLink()).toBe(true);
+    expect(await readdir(repo)).toEqual(["x.json"]);
+  });
 });
 
 describe("appendFileSafe", () => {
