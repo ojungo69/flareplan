@@ -15,7 +15,7 @@ import type { CheckResult, Decision, DecisionCandidate, DecisionJudgment } from 
 import type { MadrLang } from "../report/madr.ts";
 import { acceptance, currentAcceptance } from "./acceptance.ts";
 import { codeFile } from "./proposal.ts";
-import { checkAndWriteAdr, readAgentJson } from "./review.ts";
+import { type AdrWriteOpts, checkAndWriteAdr, readAgentJson } from "./review.ts";
 
 const uniq = <T>(xs: T[]) => [...new Set(xs)];
 
@@ -117,6 +117,7 @@ export async function applyJudgments(
   file: string,
   now: string,
   lang: MadrLang = "en",
+  opts?: Pick<AdrWriteOpts, "known" | "redact">,
 ): Promise<{ decision: Decision; current: DecisionJudgment[]; results: CheckResult[]; actions: Action[]; untrusted: Untrusted[]; adr: string }> {
   const { value, rel } = await readAgentJson(root, file, "a judgments JSON file");
   const input = parseInput(JudgmentsInput, value, rel);
@@ -164,7 +165,7 @@ export async function applyJudgments(
   const finish = async (decision: Decision) => ({
     decision,
     current: decision.judgments.map(j => ({ ...j, ...currentAcceptance(j, decision, m) })),
-    ...(await checkAndWriteAdr(root, m, decision, lang)),
+    ...(await checkAndWriteAdr(root, m, decision, lang, opts)),
   });
   if (byRequirement(d.judgments.filter(replaced)) === byRequirement(judged)) return finish(d);
   const { kind: _k, schema_version: _s, revision, parent_revision: _p, updated_at: _u, updated_by: _b, ...content } = d;

@@ -7,7 +7,7 @@ import type { StateRoot } from "../core/paths.ts";
 import { type ConditionReview, conditionReviewCap, type Decision } from "../core/schema/records.ts";
 import { requireTty } from "../protocol/human.ts";
 import { refreshAdr } from "../protocol/review.ts";
-import { type Command, type CommandContext, type CommandOutput, type Flags, runCommand, stateRootFor } from "./context.ts";
+import { type Command, type CommandContext, type CommandOutput, type Flags, type Known, runCommand, stateRootFor } from "./context.ts";
 
 const str = (v: string | boolean | undefined) => (typeof v === "string" ? v : undefined);
 const JUDGE_FLAGS = ["candidate", "condition", "holds", "does-not-hold", "until"];
@@ -20,7 +20,7 @@ function contentOf(d: Decision) {
 }
 
 /** decision judge: a person's judgment of one manual reconsider-when condition of a not-selected candidate, until a date. */
-async function judge(d: Decision, flags: Flags, ctx: CommandContext, root: StateRoot, ledger: Ledger): Promise<CommandOutput> {
+async function judge(d: Decision, flags: Flags, ctx: CommandContext, root: StateRoot, ledger: Ledger, known: Known): Promise<CommandOutput> {
   if (d.status === "superseded" || d.status === "deprecated") {
     throw new FlareplanError("E_VALIDATION", { path: "argv", expected: "a decision that is not superseded or deprecated (its conditions are no longer reconsidered)", got: d.status });
   }
@@ -57,7 +57,7 @@ async function judge(d: Decision, flags: Flags, ctx: CommandContext, root: State
   // One judgment per condition: the new one replaces any earlier one of the same candidate and text.
   const kept = keptConditionReviews(d, d.not_selected, ctx.now).filter((r) => !(r.candidate === review.candidate && r.condition_digest === review.condition_digest));
   const written = await ledger.write("Decision", { ...contentOf(d), condition_reviews: [...kept, review] }, { expectRevision: d.revision, actor: "human", now: ctx.now });
-  const adr = await refreshAdr(root, written, ctx.now);
+  const adr = await refreshAdr(root, written, ctx.now, { known });
   // Identical text is one condition: the judgment covers every position where it appears.
   const subjects = conditions.flatMap((t, i) => (t === text ? [`${d.id}#${n.candidate}#${i + 1}`] : []));
   const subject = subjects.join(", ");
@@ -80,7 +80,7 @@ async function judge(d: Decision, flags: Flags, ctx: CommandContext, root: State
  * Human only: both refuse without a terminal before they read or write anything.
  */
 export const decision: Command = (argv, ctx) =>
-  runCommand(ctx, "decision", argv, { candidate: "string", condition: "string", holds: "boolean", "does-not-hold": "boolean", until: "string" }, async ({ flags, positionals }) => {
+  runCommand(ctx, "decision", argv, { candidate: "string", condition: "string", holds: "boolean", "does-not-hold": "boolean", until: "string" }, async ({ flags, positionals, known }) => {
     const [sub, id, ...rest] = positionals;
     if ((sub !== "review" && sub !== "judge") || id === undefined || rest.length > 0) {
       throw new FlareplanError("E_VALIDATION", { path: "argv", expected: USAGE, got: positionals.join(" ") || "missing", allowed: ["review", "judge"] });
@@ -98,14 +98,14 @@ export const decision: Command = (argv, ctx) =>
       throw new FlareplanError("E_NOT_FOUND", { path: "argv", expected: "a recorded decision ID", got: id, did_you_mean: didYouMean(id, known) });
     }
 
-    if (sub === "judge") return judge(d, flags, ctx, root, ledger);
+    if (sub === "judge") return judge(d, flags, ctx, root, ledger, known);
 
     const written = await ledger.write(
       "Decision",
       { ...contentOf(d), review: "reviewed", obligations: d.obligations.map((o) => ({ ...o, reviewed_by_human: true })) },
       { expectRevision: d.revision, actor: "human", now: ctx.now },
     );
-    const adr = await refreshAdr(root, written, ctx.now);
+    const adr = await refreshAdr(root, written, ctx.now, { known });
     const tests = written.obligations.map((o) => ({ obligation: o.id, file: o.test.file, file_digest: o.test.file_digest }));
     return {
       parts: {

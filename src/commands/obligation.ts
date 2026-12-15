@@ -40,7 +40,7 @@ export const obligation: Command = (argv, ctx) =>
       { ...content, obligations: d.obligations.map((x) => (x.id === id ? waived : x)) },
       { expectRevision: revision, actor: "human", now: ctx.now },
     );
-    const adr = await refreshAdr(root, written, ctx.now);
+    const adr = await refreshAdr(root, written, ctx.now, { known });
     // The stored record keeps its names; the result shows one that holds a home path as `<binding>`.
     const allowed = waived.last_run?.remote_allowed;
     const shown: Obligation = allowed && waived.last_run ? { ...waived, last_run: { ...waived.last_run, remote_allowed: shownRemoteAllowed(allowed) } } : waived;

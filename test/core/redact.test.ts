@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
+import { digestText } from "../../src/core/canonical.ts";
 import { shownAsIs } from "../../src/core/output.ts";
-import { cleanStoredReason, redactOutput } from "../../src/core/redact.ts";
+import { cleanStoredReason, redactOutput, redactText } from "../../src/core/redact.ts";
 
 const ACCOUNT = "0123456789abcdef0123456789abcdef";
 const KV_ID = "00000000000000000000000000000001";
@@ -75,5 +76,39 @@ describe("redactOutput", () => {
       pass(run);
       expect(performance.now() - start).toBeLessThan(1000);
     }
+  });
+});
+
+describe("redactText", () => {
+  it("preserves normal punctuation, spacing, and newlines while redacting secrets, emails, home paths, and account IDs", () => {
+    const sk = ["sk", "inertmarker", "0123456789abcdef0123"].join("-");
+    const jwt = ["eyJhbGciOiJIUzI1NiJ9", "eyJzdWIiOiIxIn0", "c2lnbmF0dXJl"].join(".");
+    const cf = ["cfut_", "Ab3dEfGh1j".repeat(4), "0a1b2c3d"].join("");
+    const email = ["canary.user", "example.invalid"].join("@");
+    const home = ["", "Users", "alice", "repo"].join("/");
+    const input = `Line 1: keep  spacing, (punctuation)! ${sk}\nLine 2: Bearer inert-canary-token-12345, ${jwt}, ${cf}\nLine 3: ${email} at ${home} for ${ACCOUNT}`;
+    const out = redactText(input, { accountIds: [ACCOUNT] });
+    expect(out).toBe(
+      "Line 1: keep  spacing, (punctuation)! <redacted>\nLine 2: Bearer <redacted>, <redacted>, <redacted>\nLine 3: <redacted> at <redacted> for <account>",
+    );
+  });
+
+  it("redacts tokens split by zero-width or bidi characters and Bearer tokens separated by hidden chars", () => {
+    const zwSk = ["sk-\u200binertmarker", "0123456789abcdef0123"].join("-");
+    const bidiJwt = ["eyJ\u202ehbGciOiJIUzI1NiJ9", "eyJzdWIiOiIxIn0", "c2lnbmF0dXJl"].join(".");
+    expect(redactText(`key=${zwSk}`)).toBe("key=<redacted>");
+    expect(redactText(`jwt=${bidiJwt}`)).toBe("jwt=<redacted>");
+    expect(redactText("auth=Bearer\u200binert-canary-token-12345")).toBe("auth=Bearer <redacted>");
+    expect(redactText("auth=Bearer\u0001inert-canary-token-12345")).toBe("auth=Bearer <redacted>");
+  });
+
+  it("redacts bare account IDs via accountHashes and canaries while keeping FlarePlan IDs and KV IDs", () => {
+    const id = "DEC-booking-write-path-for-tenants-x3f9a";
+    const canary = ["FLAREPLAN", "CANARY", "MADR", "999"].join("_");
+    const out = redactText(`${id} kv=${KV_ID} acct=${ACCOUNT} tag=${canary}`, {
+      accountHashes: new Set([digestText(ACCOUNT)]),
+      canaries: [canary],
+    });
+    expect(out).toBe(`${id} kv=${KV_ID} acct=<account> tag=<redacted>`);
   });
 });

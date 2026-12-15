@@ -1,8 +1,9 @@
 import { stringify } from "yaml";
 import { checkUrl } from "../collect/sources/fetcher.ts";
 import { publicFactCitation } from "../collect/sources/public-text.ts";
+import { hidesHomePath } from "../core/home-path.ts";
 import { GENERATED } from "../core/ledger.ts";
-import { redactField, redactOutput } from "../core/redact.ts";
+import { protectCodePaths, protectSplits, redactText } from "../core/redact.ts";
 import { UNSAFE_CHARS } from "../core/schema/common.ts";
 import type { Predicate } from "../core/schema/inputs.ts";
 import type { Model } from "../core/schema/model.ts";
@@ -11,7 +12,7 @@ import { currentAcceptance } from "../protocol/acceptance.ts";
 import { obligationCurrent } from "../rules/heuristic-support.ts";
 
 const UNSAFE = new RegExp(`[${UNSAFE_CHARS}]`, "gu");
-const defaultRedact = (s: string) => redactOutput(s, { accountIds: [] });
+const defaultRedact = (s: string) => redactText(s);
 
 export type MadrLang = "en" | "ja";
 
@@ -107,7 +108,7 @@ function claimLines(claims: readonly Claim[], t: (typeof LABELS)[MadrLang], clea
   const label = { supports: t.good, contradicts: t.bad, insufficient: t.neutral };
   return claims.map((c) => {
     const refs = c.evidence.map((e) => ("fact" in e ? e.fact : "code" in e ? e.code : e.observation));
-    const sources = refs.length > 0 ? `; ${refs.map(r => code(clean(r))).join(", ")}` : "";
+    const sources = refs.length > 0 ? `; ${refs.map((r) => code(clean(r))).join(", ")}` : "";
     return `- ${label[c.verdict]}: ${md(clean(c.text))} (${c.about}${sources})`;
   });
 }
@@ -181,7 +182,13 @@ export const resultsAbout = (id: string, subjects: ReadonlySet<string>, results:
 
 export function renderMadr(d: Decision, m: Model, lang: MadrLang, results?: readonly CheckResult[], redact: (s: string) => string = defaultRedact): string {
   const t = LABELS[lang];
-  const clean = (s: string) => redactField(s, redact);
+  const clean = (s: string) => {
+    const value = s.includes("$") && hidesHomePath(s) ? protectCodePaths(s, true) : s;
+    const first = redact(protectSplits(value));
+    const stripped = first.replace(UNSAFE, (c) => (c === "\n" ? "\n" : c === "\r" || c === "\t" ? " " : ""));
+    const out = redact(stripped);
+    return hidesHomePath(out) ? "<redacted>" : out;
+  };
   const prose = (s: string) => md(clean(s));
   const inline = (s: string) => code(clean(s));
   const reqs = d.requirements.map((id) => ({ id, r: m.requirements.find((x) => x.id === id) }));
