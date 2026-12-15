@@ -204,3 +204,30 @@ it("redacts a value that only its key shows to be a credential", () => {
   // Control: the same 40 hex digits under another key may be a commit SHA, and stays.
   expect(shown).toEqual({ CLOUDFLARE_API_KEY: "<redacted>", "x-auth-key": "<redacted>", commit: hex });
 });
+
+it("redacts emails and contextual or URL account IDs in JSON and text envelopes while keeping KV IDs", () => {
+  const acct = "0123456789abcdef0123456789abcdef";
+  const kv = "00000000000000000000000000000001";
+  const email = "ops@example.test";
+  const text = `contact ${email} account_id: ${acct} account_id="${acct}" https://dash.cloudflare.com/${acct}/workers /accounts/${acct}/kv kv=${kv}`;
+  const { envelope } = buildEnvelope("report", parts({
+    summary: text,
+    results: [{ account_id: acct, kv_id: kv, contact: `mailto:${email}` }],
+    errors: [{ code: "E_VALIDATION", got: text }],
+    untrusted: [{ source: `https://dash.cloudflare.com/${acct}/workers`, provenance: "documented", text }],
+  }));
+
+  const jsonOut = printEnvelope(envelope, "json");
+  expect(jsonOut).not.toContain(email);
+  expect(jsonOut).not.toContain(acct);
+  expect(jsonOut).toContain(kv);
+  const parsed = JSON.parse(jsonOut) as Envelope;
+  expect(parsed.results[0]).toEqual({ account_id: "<account>", kv_id: kv, contact: "<redacted>" });
+  expect(parsed.untrusted[0]!.source).toBe("https://dash.cloudflare.com/<account>/workers");
+
+  const textOut = printEnvelope(envelope, "text");
+  expect(textOut).not.toContain(email);
+  expect(textOut).not.toContain(acct);
+  expect(textOut).toContain(kv);
+});
+

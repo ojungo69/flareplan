@@ -67,8 +67,32 @@ describe("redactOutput", () => {
     }
   });
 
-  // A hostile config may hold a long run of slashes, and every printed string passes through redactOutput.
-  it.each([["/"], ["\\"]])("redacts and checks a run of 100,000 %s in well under a second", (c) => {
+  it("redacts email addresses, contextual account IDs, and Cloudflare URL account IDs", () => {
+    const cases: [string, string][] = [
+      ["contact ops@example.test for help", "contact <redacted> for help"],
+      ["mailto:Ops.Team+alerts@sub.example.test", "<redacted>"],
+      [`account_id: ${ACCOUNT}`, "account_id: <account>"],
+      [`account_id="${ACCOUNT}"`, 'account_id="<account>"'],
+      [`account_id=${ACCOUNT}`, "account_id=<account>"],
+      [`"account_id": "${ACCOUNT}"`, '"account_id": "<account>"'],
+      [`CLOUDFLARE_ACCOUNT_ID=${ACCOUNT}`, "CLOUDFLARE_ACCOUNT_ID=<account>"],
+      [`CF_ACCOUNT_ID=${ACCOUNT}`, "CF_ACCOUNT_ID=<account>"],
+      [`https://dash.cloudflare.com/${ACCOUNT}/workers`, "https://dash.cloudflare.com/<account>/workers"],
+      [`https://api.cloudflare.com/client/v4/accounts/${ACCOUNT}/workers`, "https://api.cloudflare.com/client/v4/accounts/<account>/workers"],
+    ];
+    for (const [input, expected] of cases) {
+      expect(redactOutput(input, { accountIds: [] }), input).toBe(expected);
+      expect(cleanStoredReason(input), input).toBe(expected);
+    }
+
+    // Bare 32-hex KV namespace IDs and longer hex strings after account_id remain intact.
+    for (const kept of [`kv_namespace_id=${KV_ID}`, `kv=${KV_ID}`, `account_id=${ACCOUNT}0`, `account_id=${ACCOUNT}deadbeef`]) {
+      expect(redactOutput(kept, { accountIds: [] }), kept).toBe(kept);
+    }
+  });
+
+  // A hostile config or CLI flag may hold a long run of slashes or letters, and every printed string passes through redactOutput.
+  it.each([["/"], ["\\"], ["a"]])("redacts and checks a run of 100,000 %s in well under a second", (c) => {
     const run = c.repeat(100_000);
     for (const pass of [(s: string) => redactOutput(s, { accountIds: [] }), shownAsIs]) {
       const start = performance.now();
