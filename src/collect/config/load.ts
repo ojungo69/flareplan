@@ -55,7 +55,7 @@ export async function loadProjectConfig(repo: string, settings: ProjectSettings)
     // Several configs, or one from a scan that could not finish, and no `config:` in flareplan.yaml: never pick one
     // silently. Each candidate is named, so the question to the user can list them; with none found, an incomplete
     // scan must not report the config as absent (`not_configured`).
-    if (settings.config !== undefined) notExamined.push({ item: item(settings.config), reason: "unsupported_syntax" });
+    if (settings.config !== undefined) notExamined.push({ item: item(settings.config), reason: incompleteReason ?? "unsupported_syntax" });
     else if (candidates.length === 0) notExamined.push({ item: "wrangler config", reason: incompleteReason ?? "not_configured" });
     else for (const c of candidates) notExamined.push({ item: item(c), reason: "not_configured" });
     return { config: null, file: null, notExamined };
