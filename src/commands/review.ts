@@ -1,11 +1,10 @@
-import { resolve } from "node:path";
 import { loadModel } from "../core/engine.ts";
 import { didYouMean, FlareplanError } from "../core/errors.ts";
 import { assertId } from "../core/ids.ts";
 import type { Untrusted } from "../core/schema/actions.ts";
 import type { Decision } from "../core/schema/records.ts";
 import { applyJudgments, buildPacket } from "../protocol/packet.ts";
-import { checkAndWriteAdr, reviewProposal } from "../protocol/review.ts";
+import { checkAndWriteAdr, resolveAgentFile, reviewProposal } from "../protocol/review.ts";
 import type { MadrLang } from "../report/madr.ts";
 import { renderSummary } from "../report/markdown.ts";
 import { hasCountedFail } from "../rules/index.ts";
@@ -96,8 +95,8 @@ export const review: Command = (argv, ctx) =>
     }
 
     const reviewed = judgments
-      ? await applyJudgments(root, resolve(ctx.cwd, flags.judgments as string), ctx.now, lang)
-      : await reviewProposal(root, resolve(ctx.cwd, positionals[0]!), { now: ctx.now, rebase: flags.rebase === true, lang });
+      ? await applyJudgments(root, await resolveAgentFile(root, ctx.cwd, flags.judgments as string), ctx.now, lang)
+      : await reviewProposal(root, await resolveAgentFile(root, ctx.cwd, positionals[0]!), { now: ctx.now, rebase: flags.rebase === true, lang });
     return reviewedOutput(reviewed, flags.strict === true);
   });
 
