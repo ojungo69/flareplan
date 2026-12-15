@@ -154,6 +154,18 @@ describe("writeFileAtomic", () => {
     expect((await lstat(link)).isSymbolicLink()).toBe(true);
     expect(await readdir(repo)).toEqual(["x.json"]);
   });
+
+  it("supports opting out of per-file fsync while keeping atomic rename and symlink checks", async () => {
+    const file = join(outside, "nosync.json");
+    await writeFileAtomic(file, "fast\n", 0o600, { sync: false });
+    expect(await readFile(file, "utf8")).toBe("fast\n");
+    expect((await stat(file)).mode & 0o777).toBe(0o600);
+    expect(await readdir(outside)).toEqual(["nosync.json"]);
+    const link = join(repo, "nosync-link.json");
+    await symlink(file, link);
+    expect(await codeOf(writeFileAtomic(link, "evil", 0o644, { sync: false }))).toBe("E_SYMLINK");
+    expect(await readFile(file, "utf8")).toBe("fast\n");
+  });
 });
 
 describe("appendFileSafe", () => {

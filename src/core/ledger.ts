@@ -24,6 +24,13 @@ export type RecordContent<K extends LedgerKind> = Omit<
 >;
 export type LedgerProblem = { id: string; file: string; problem: "out_of_band_edit" | "bad_schema" | "bad_id" | "missing_event" };
 
+export interface LedgerWriteEntry<K extends LedgerKind> {
+  content: RecordContent<K>;
+  expectRevision: Digest | null;
+  actor: UpdatedBy;
+  now: string;
+}
+
 export interface Ledger {
   root: StateRoot;
   read<K extends LedgerKind>(kind: K, id: string): Promise<RecordOf<K> | null>;
@@ -33,6 +40,7 @@ export interface Ledger {
     content: RecordContent<K>,
     opts: { expectRevision: Digest | null; actor: UpdatedBy; now: string },
   ): Promise<RecordOf<K>>;
+  writeBatch<K extends LedgerKind>(kind: K, entries: readonly LedgerWriteEntry<K>[]): Promise<RecordOf<K>[]>;
   events(): Promise<LedgerEvent[]>;
   verify(): Promise<LedgerProblem[]>;
 }
@@ -110,11 +118,11 @@ export async function openLedger(root: StateRoot, opts: { lockWaitMs?: number } 
    * not, and a write must never build a new revision on it: the edit would get a fresh revision and an event, and
    * nothing would report it again. The hash covers the raw object, not the parsed one, which zod may have trimmed.
    */
-  async function readStored<K extends LedgerKind>(kind: K, id: string): Promise<{ record: RecordOf<K>; intact: boolean } | null> {
+  async function readStored<K extends LedgerKind>(kind: K, id: string, resolvedPath?: string): Promise<{ record: RecordOf<K>; intact: boolean } | null> {
     const rel = recordRel(kind, id);
     let text: string;
     try {
-      text = await readFileCapped(await safePath(root.root, rel), MAX_RECORD_BYTES);
+      text = await readFileCapped(resolvedPath ?? (await safePath(root.root, rel)), MAX_RECORD_BYTES);
     } catch (e) {
       if (e instanceof FlareplanError && e.code === "E_NOT_FOUND") return null;
       throw e;
@@ -301,6 +309,109 @@ export async function openLedger(root: StateRoot, opts: { lockWaitMs?: number } 
           await events.close();
         }
         return record;
+      } finally {
+        await release();
+      }
+    },
+
+    /**
+     * Commits multiple records of `kind` under one `ledger/.lock` acquisition and one `ledger/events.jsonl` open,
+     * write, and `fsync`. All pre-commit checks run before any record file changes, so a validation, revision,
+     * integrity, or events-log refusal leaves every on-disk record unchanged.
+     *
+     * Durability boundary: omitting per-file `fsync` keeps atomic temp-file rename safety across process crashes and
+     * flushes `ledger/events.jsonl` with one `fsync`, but an OS power loss before kernel page-cache writeback can
+     * leave a newly renamed record file un-flushed until `flareplan doctor` checks it.
+     */
+    async writeBatch(kind, entries) {
+      if (entries.length === 0) return [];
+      const BATCH_IO_CONCURRENCY = 16;
+      const runBounded = async <T>(items: readonly T[], fn: (item: T, index: number) => Promise<void>): Promise<void> => {
+        let next = 0;
+        const worker = async () => {
+          while (next < items.length) {
+            const idx = next++;
+            await fn(items[idx]!, idx);
+          }
+        };
+        await Promise.all(Array.from({ length: Math.min(BATCH_IO_CONCURRENCY, items.length) }, worker));
+      };
+      const seenIds = new Set<string>();
+      const rels: string[] = [];
+      for (const entry of entries) {
+        const rel = recordRel(kind, entry.content.id);
+        if (seenIds.has(entry.content.id)) {
+          throw new FlareplanError("E_VALIDATION", { path: rel, expected: "unique record IDs in a batch", got: "duplicate_id" });
+        }
+        seenIds.add(entry.content.id);
+        rels.push(rel);
+      }
+      const paths = new Array<string>(entries.length);
+      await runBounded(rels, async (rel, i) => {
+        paths[i] = await safePath(root.root, rel);
+      });
+      const eventsPath = await safePath(root.root, EVENTS_REL);
+      const modes = rootModes(root);
+      await mkdir(dirname(paths[0]!), { recursive: true, ...modes.dir });
+      const release = await lock();
+      try {
+        // Re-verify the kind directory under the lock; each entry's final file is checked by O_NOFOLLOW in readFileCapped and refuseNonFile in writeFileAtomic.
+        await safePath(root.root, `ledger/${KINDS[kind].dir}`);
+        const existingList = new Array<{ record: RecordOf<typeof kind>; intact: boolean } | null>(entries.length);
+        await runBounded(entries, async (entry, i) => {
+          existingList[i] = await readStored(kind, entry.content.id, paths[i]!);
+        });
+        const prepared: { path: string; record: RecordOf<typeof kind>; serialized: string; line: string }[] = [];
+        for (let i = 0; i < entries.length; i++) {
+          const entry = entries[i]!;
+          const rel = rels[i]!;
+          const path = paths[i]!;
+          const existing = existingList[i]!;
+          const current = existing?.record.revision ?? null;
+          if (current !== entry.expectRevision) {
+            throw new FlareplanError("E_REVISION_CONFLICT", { path: rel, expected: entry.expectRevision ?? "none", got: current ?? "none" });
+          }
+          if (existing !== null && !existing.intact) {
+            throw new FlareplanError("E_VALIDATION", {
+              path: rel,
+              expected: "a record whose content matches its revision: restore it from git, or delete it and record it again",
+              got: "out_of_band_edit",
+              fix: makeAction(`ledger:edited:${entry.content.id}`, {
+                kind: "resolve_conflict",
+                actor: "user",
+                blocking: [entry.content.id],
+                template: "state_out_of_band_edit",
+                argv: ["doctor"],
+                doneWhen: `doctor reports no out_of_band_edit for ${rel}`,
+              }),
+            });
+          }
+          const base = { ...entry.content, kind, schema_version: 1, parent_revision: current, updated_at: entry.now, updated_by: entry.actor };
+          // Validate first, then hash the parsed record: zod strips unknown keys (and any stale revision or
+          // marker spread in from a stored record), so the hash must cover exactly what gets stored.
+          const parsed = parseInput(KINDS[kind].schema, { ...base, revision: PLACEHOLDER }, rel) as Record<string, unknown>;
+          const { revision: _placeholder, ...stored } = parsed;
+          const record = { ...stored, revision: digest(stored) } as RecordOf<typeof kind>;
+          const event: LedgerEvent = { at: record.updated_at, actor: record.updated_by, kind, id: record.id, from: current, to: record.revision };
+          const line = JSON.stringify(event);
+          if (Buffer.byteLength(line) > MAX_EVENT_BYTES) {
+            throw new FlareplanError("E_VALIDATION", { path: EVENTS_REL, expected: `a ledger event of at most ${MAX_EVENT_BYTES} bytes`, got: "too_large" });
+          }
+          prepared.push({ path, record, serialized: serialize(record), line });
+        }
+        // The events file passes its checks before any record changes, so a refusal leaves every record as it was (the
+        // open may have created an empty events file).
+        const events = await openAppendSafe(eventsPath, modes.file);
+        try {
+          await runBounded(prepared, async (item) => {
+            await writeFileAtomic(item.path, item.serialized, modes.file, { sync: false });
+          });
+          await events.writeFile(`${prepared.map((item) => item.line).join("\n")}\n`, "utf8");
+          await events.sync();
+        } finally {
+          await events.close();
+        }
+        return prepared.map((item) => item.record);
       } finally {
         await release();
       }

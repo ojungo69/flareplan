@@ -1,13 +1,15 @@
 import { spawn } from "node:child_process";
+import { existsSync } from "node:fs";
 import { readFileSync } from "node:fs";
 import { appendFile, chmod, mkdir, mkdtemp, readFile, readdir, realpath, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { digest } from "../../src/core/canonical.ts";
 import { FlareplanError } from "../../src/core/errors.ts";
 import { GENERATED, openLedger, type RecordContent } from "../../src/core/ledger.ts";
+import * as lockMod from "../../src/core/lock.ts";
 import { acquireLock } from "../../src/core/lock.ts";
 import { buildEnvelope, printEnvelope } from "../../src/core/output.ts";
 import { resolveStateRoot, type StateRoot } from "../../src/core/paths.ts";
@@ -439,5 +441,177 @@ describe("separate processes", () => {
     expect(outcomes.sort()).toEqual(["E_REVISION_CONFLICT", "ok"]);
     expect(await ledger.verify()).toEqual([]);
     expect((await ledger.events()).length).toBe(2);
+  });
+});
+
+describe("writeBatch", () => {
+  it("returns [] immediately for an empty batch without acquiring the lock or creating files", async () => {
+    const ledger = await openLedger(root);
+    const lockSpy = vi.spyOn(lockMod, "acquireLock");
+    try {
+      expect(await ledger.writeBatch("SourceFact", [])).toEqual([]);
+      expect(lockSpy).not.toHaveBeenCalled();
+      expect(existsSync(root.ledger)).toBe(false);
+    } finally {
+      lockSpy.mockRestore();
+    }
+  });
+
+  it("commits multiple creates and updates in input order under one lock and verifies cleanly", async () => {
+    const ledger = await openLedger(root);
+    const lockSpy = vi.spyOn(lockMod, "acquireLock");
+    try {
+      const created = await ledger.writeBatch("SourceFact", [
+        { content: fact({ id: "SF-batch-b", claim: "claim b" }), expectRevision: null, actor: "flareplan", now: NOW },
+        { content: fact({ id: "SF-batch-a", claim: "claim a" }), expectRevision: null, actor: "agent", now: NOW },
+        { content: fact({ id: "SF-batch-c", claim: "claim c" }), expectRevision: null, actor: "human", now: NOW },
+      ]);
+      expect(lockSpy).toHaveBeenCalledTimes(1);
+      expect(created.map((r) => r.id)).toEqual(["SF-batch-b", "SF-batch-a", "SF-batch-c"]);
+      for (const rec of created) {
+        expect(await ledger.read("SourceFact", rec.id)).toEqual(rec);
+      }
+      const eventsAfterCreate = await ledger.events();
+      expect(eventsAfterCreate.map((e) => ({ id: e.id, from: e.from, to: e.to, actor: e.actor }))).toEqual([
+        { id: "SF-batch-b", from: null, to: created[0]!.revision, actor: "flareplan" },
+        { id: "SF-batch-a", from: null, to: created[1]!.revision, actor: "agent" },
+        { id: "SF-batch-c", from: null, to: created[2]!.revision, actor: "human" },
+      ]);
+
+      lockSpy.mockClear();
+      const updated = await ledger.writeBatch("SourceFact", [
+        { content: fact({ id: "SF-batch-a", claim: "claim a v2", needs_review: true }), expectRevision: created[1]!.revision, actor: "flareplan", now: LATER },
+        { content: fact({ id: "SF-batch-c", claim: "claim c v2" }), expectRevision: created[2]!.revision, actor: "flareplan", now: LATER },
+      ]);
+      expect(lockSpy).toHaveBeenCalledTimes(1);
+      expect(updated.map((r) => r.parent_revision)).toEqual([created[1]!.revision, created[2]!.revision]);
+      expect(await readdir(root.ledger)).not.toContain(".lock");
+    } finally {
+      lockSpy.mockRestore();
+    }
+    expect(await ledger.verify()).toEqual([]);
+    expect((await ledger.events())).toHaveLength(5);
+  });
+
+  it("rejects duplicate IDs or malformed IDs before acquiring the lock or creating files", async () => {
+    const ledger = await openLedger(root);
+    const lockSpy = vi.spyOn(lockMod, "acquireLock");
+    try {
+      await expect(
+        ledger.writeBatch("SourceFact", [
+          { content: fact({ id: "SF-dup-1" }), expectRevision: null, actor: "flareplan", now: NOW },
+          { content: fact({ id: "SF-dup-1", needs_review: true }), expectRevision: null, actor: "flareplan", now: NOW },
+        ]),
+      ).rejects.toMatchObject({ code: "E_VALIDATION", info: { got: "duplicate_id" } });
+      expect(lockSpy).not.toHaveBeenCalled();
+      expect(existsSync(root.ledger)).toBe(false);
+
+      expect(
+        await codeOf(
+          ledger.writeBatch("SourceFact", [
+            { content: fact({ id: "SF-valid-1" }), expectRevision: null, actor: "flareplan", now: NOW },
+            { content: fact({ id: "DEC-wrong-prefix" }), expectRevision: null, actor: "flareplan", now: NOW },
+          ]),
+        ),
+      ).toBe("E_BAD_ID");
+      expect(lockSpy).not.toHaveBeenCalled();
+      expect(existsSync(root.ledger)).toBe(false);
+    } finally {
+      lockSpy.mockRestore();
+    }
+  });
+
+  it("writes zero records and zero events when any entry fails revision, integrity, schema, or event-size checks", async () => {
+    const ledger = await openLedger(root);
+    const existing = await ledger.write("SourceFact", fact({ id: "SF-existing" }), { expectRevision: null, actor: "flareplan", now: NOW });
+    const baseEvents = await ledger.events();
+
+    // 1. Stale expectRevision on second entry
+    expect(
+      await codeOf(
+        ledger.writeBatch("SourceFact", [
+          { content: fact({ id: "SF-new-1" }), expectRevision: null, actor: "flareplan", now: LATER },
+          { content: fact({ id: "SF-existing", needs_review: true }), expectRevision: null, actor: "flareplan", now: LATER },
+        ]),
+      ),
+    ).toBe("E_REVISION_CONFLICT");
+    expect(await ledger.read("SourceFact", "SF-new-1")).toBeNull();
+    expect(await ledger.read("SourceFact", "SF-existing")).toEqual(existing);
+    expect(await ledger.events()).toEqual(baseEvents);
+
+    // 2. Schema validation failure on second entry
+    expect(
+      await codeOf(
+        ledger.writeBatch("SourceFact", [
+          { content: fact({ id: "SF-new-2" }), expectRevision: null, actor: "flareplan", now: LATER },
+          { content: fact({ id: "SF-bad-schema", quote: "x".repeat(601) }), expectRevision: null, actor: "flareplan", now: LATER },
+        ]),
+      ),
+    ).toBe("E_VALIDATION");
+    expect(await ledger.read("SourceFact", "SF-new-2")).toBeNull();
+    expect(await ledger.events()).toEqual(baseEvents);
+
+    // 3. Oversized event on second entry
+    const hugeNow = `2026-12-06T06:00:00.${"0".repeat(64 * 1024)}Z`;
+    await expect(
+      ledger.writeBatch("SourceFact", [
+        { content: fact({ id: "SF-new-3" }), expectRevision: null, actor: "flareplan", now: LATER },
+        { content: fact({ id: "SF-huge-event" }), expectRevision: null, actor: "flareplan", now: hugeNow },
+      ]),
+    ).rejects.toMatchObject({ code: "E_VALIDATION", info: { path: "ledger/events.jsonl", got: "too_large" } });
+    expect(await ledger.read("SourceFact", "SF-new-3")).toBeNull();
+    expect(await ledger.events()).toEqual(baseEvents);
+
+    // 4. Out-of-band edit on second entry
+    const file = join(root.ledger, "facts", "SF-existing.json");
+    const rawBefore = await readFile(file, "utf8");
+    await writeFile(file, rawBefore.replace("all plans", "paid plans only"));
+    await expect(
+      ledger.writeBatch("SourceFact", [
+        { content: fact({ id: "SF-new-4" }), expectRevision: null, actor: "flareplan", now: LATER },
+        { content: fact({ id: "SF-existing", needs_review: true }), expectRevision: existing.revision, actor: "flareplan", now: LATER },
+      ]),
+    ).rejects.toMatchObject({ code: "E_VALIDATION", info: { got: "out_of_band_edit" } });
+    expect(await ledger.read("SourceFact", "SF-new-4")).toBeNull();
+    expect(await ledger.events()).toEqual(baseEvents);
+    await writeFile(file, rawBefore);
+    expect(await ledger.verify()).toEqual([]);
+  });
+
+  it("refuses symlinked ledger directory or unwritable events.jsonl without modifying any record", async () => {
+    // Symlinked facts dir
+    const outside = join(base, "outside-batch");
+    await mkdir(outside);
+    await mkdir(root.ledger, { recursive: true });
+    await symlink(outside, join(root.ledger, "facts"));
+    const ledger = await openLedger(root);
+    expect(
+      await codeOf(
+        ledger.writeBatch("SourceFact", [
+          { content: fact({ id: "SF-sym-1" }), expectRevision: null, actor: "flareplan", now: NOW },
+        ]),
+      ),
+    ).toBe("E_SYMLINK");
+    expect(await readdir(outside)).toEqual([]);
+
+    // Unwritable events.jsonl
+    await rm(join(root.ledger, "facts"));
+    const first = await ledger.write("SourceFact", fact({ id: "SF-keep-1" }), { expectRevision: null, actor: "flareplan", now: NOW });
+    if (process.getuid?.() !== 0) {
+      await chmod(join(root.ledger, "events.jsonl"), 0o444);
+      try {
+        await expect(
+          ledger.writeBatch("SourceFact", [
+            { content: fact({ id: "SF-keep-1", needs_review: true }), expectRevision: first.revision, actor: "agent", now: LATER },
+            { content: fact({ id: "SF-keep-2" }), expectRevision: null, actor: "agent", now: LATER },
+          ]),
+        ).rejects.toThrow();
+      } finally {
+        await chmod(join(root.ledger, "events.jsonl"), 0o644);
+      }
+      expect(await ledger.read("SourceFact", "SF-keep-1")).toEqual(first);
+      expect(await ledger.read("SourceFact", "SF-keep-2")).toBeNull();
+      expect(await ledger.verify()).toEqual([]);
+    }
   });
 });

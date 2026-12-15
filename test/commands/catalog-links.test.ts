@@ -179,13 +179,13 @@ it("rechecks both the page and its ownership indexes on a concurrent sync retry"
   expect((await call(bind(slug, fact))).errors).toEqual([]);
   const ledger = await openLedger(await resolveStateRoot({ repo: sb.repo }));
   redirect = docs + "another-product/runtime/";
-  const racing: Ledger = { ...ledger, write: (async (...args: Parameters<Ledger["write"]>) => {
+  const racing: Ledger = { ...ledger, writeBatch: (async (...args: Parameters<Ledger["writeBatch"]>) => {
     if (redirect !== page) {
       redirect = page;
       throw new FlareplanError("E_REVISION_CONFLICT");
     }
-    return ledger.write(...args);
-  }) as Ledger["write"] };
+    return ledger.writeBatch(...args);
+  }) as Ledger["writeBatch"] };
   reads.length = 0;
   const rows = await syncFacts(racing, fetcher, NOW);
   expect(rows).toContainEqual(expect.objectContaining({ id: fact, freshness: "current" }));
