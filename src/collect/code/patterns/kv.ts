@@ -686,6 +686,8 @@ function valueFlow(ctx: Ctx, uses: EnvUse[], ops: KvOp[]) {
   type BlockAbruptInfo = { indexOf: Map<N, number>; firstAbrupt: number };
   const blockAbruptCache = new Map<N, BlockAbruptInfo>();
   const frameBlockAbruptCache = new WeakMap<Frame, Map<N, BlockAbruptInfo>>();
+  type BlockEarlyExitInfo = { indexOf: Map<N, number>; firstEarlyExit: number };
+  const blockEarlyExitCache = new Map<N, BlockEarlyExitInfo>();
 
   const truthOf = (expr: N, frame: Frame | null): boolean | null => {
     if (frame !== null) return staticTruthiness(ctx, { node: expr, frame }, evalFlow);
@@ -1339,19 +1341,42 @@ function valueFlow(ctx: Ctx, uses: EnvUse[], ops: KvOp[]) {
     }
     return false;
   };
-  const hasEarlyExitBefore = (stmt: N, block: N): boolean => {
+  const getBlockEarlyExitInfo = (block: N): BlockEarlyExitInfo => {
+    const cached = blockEarlyExitCache.get(block);
+    if (cached) return cached;
     const stmts = (block.type === "BlockStatement" ? block.body : block.consequent) as N[] | undefined;
-    if (!stmts) return false;
+    const indexOf = new Map<N, number>();
+    if (!stmts) {
+      const info = { indexOf, firstEarlyExit: 0 };
+      blockEarlyExitCache.set(block, info);
+      return info;
+    }
     const ownerFn = ctx.fnOf.get(block)?.node;
-    for (const prev of stmts) {
-      if (prev.end > stmt.start) break;
-      if (prev === stmt) break;
-      for (const n of nodesWithin(ctx, prev)) {
+    let firstEarlyExit = stmts.length;
+    for (let i = 0; i < stmts.length; i++) {
+      const stmt = stmts[i]!;
+      indexOf.set(stmt, i);
+      if (firstEarlyExit !== stmts.length) continue;
+      const start = ctx.index.get(stmt);
+      if (start === undefined) continue;
+      const end = ctx.subtreeEnd[start]!;
+      for (let j = start; j < end; j++) {
+        const n = ctx.nodes[j]!;
         if (ctx.fnOf.get(n)?.node !== ownerFn) continue;
-        if (n.type === "ReturnStatement" || n.type === "ThrowStatement") return true;
+        if (n.type === "ReturnStatement" || n.type === "ThrowStatement") {
+          firstEarlyExit = i;
+          break;
+        }
       }
     }
-    return false;
+    const info = { indexOf, firstEarlyExit };
+    blockEarlyExitCache.set(block, info);
+    return info;
+  };
+  const hasEarlyExitBefore = (stmt: N, block: N): boolean => {
+    const info = getBlockEarlyExitInfo(block);
+    const idx = info.indexOf.get(stmt);
+    return idx !== undefined && info.firstEarlyExit < idx;
   };
   const isConditionalInside = (node: N, root: N): boolean => {
     for (let cur: N | undefined = node, p = ctx.parent.get(cur); cur && cur !== root && p; cur = p, p = ctx.parent.get(p)) {
@@ -1432,8 +1457,17 @@ function valueFlow(ctx: Ctx, uses: EnvUse[], ops: KvOp[]) {
         return;
       }
       for (const n of nodesWithin(ctx, root)) {
-        if (n.type === "FunctionDeclaration" || n.type === "FunctionExpression" || n.type === "ArrowFunctionExpression") continue;
+        if (
+          n.type !== "AssignmentExpression" &&
+          n.type !== "UpdateExpression" &&
+          n.type !== "CallExpression" &&
+          !(n.type === "UnaryExpression" && n.operator === "delete")
+        ) continue;
         if (ctx.fnOf.get(n)?.node !== expected) continue;
+        if (n.type === "UnaryExpression") {
+          markTargetOpaque(n.argument, frame);
+          continue;
+        }
         const isCond = conditional || isConditionalInside(n, root);
         if (n.type === "AssignmentExpression") {
           const lhs = unwrap(n.left);
@@ -1500,8 +1534,6 @@ function valueFlow(ctx: Ctx, uses: EnvUse[], ops: KvOp[]) {
             if (isCond && candidateOwners.has(target.owner)) opaqueOwners.add(target.owner);
             else out.push(target);
           }
-        } else if (n.type === "UnaryExpression" && n.operator === "delete") {
-          markTargetOpaque(n.argument, frame);
         } else if (n.type === "CallExpression") {
           const mut = isObjectMutatingBuiltin(n);
           if (mut?.kind === "assign") {
