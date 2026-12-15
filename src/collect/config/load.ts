@@ -1,3 +1,4 @@
+import { posix } from "node:path";
 import { digestText, type Digest } from "../../core/canonical.ts";
 import { FlareplanError } from "../../core/errors.ts";
 import { containsHomePath, isSecretsFile, readFileCapped, safePath } from "../../core/paths.ts";
@@ -48,9 +49,9 @@ export interface LoadedConfig {
 }
 
 /** Picks and reads the project's Wrangler or cf config (spec §8.1). Several candidates and no `config:` setting: none is picked. */
-export async function loadProjectConfig(repo: string, settings: ProjectSettings): Promise<LoadedConfig> {
+export async function loadProjectConfig(repo: string, settings: ProjectSettings, probedDirs?: Set<string>): Promise<LoadedConfig> {
   const notExamined: NotExamined = [];
-  const { chosen, candidates, incompleteReason } = await detectConfig(repo, settings.config);
+  const { chosen, candidates, incompleteReason } = await detectConfig(repo, settings.config, probedDirs);
   if (chosen === null) {
     // Several configs, or one from a scan that could not finish, and no `config:` in flareplan.yaml: never pick one
     // silently. Each candidate is named, so the question to the user can list them; with none found, an incomplete
@@ -59,6 +60,11 @@ export async function loadProjectConfig(repo: string, settings: ProjectSettings)
     else if (candidates.length === 0) notExamined.push({ item: "wrangler config", reason: incompleteReason ?? "not_configured" });
     else for (const c of candidates) notExamined.push({ item: item(c), reason: "not_configured" });
     return { config: null, file: null, notExamined };
+  }
+  if (probedDirs && !chosen.file.includes("\0")) {
+    const dir = posix.dirname(posix.normalize(chosen.file.replaceAll("\\", "/")));
+    if (dir === "" || dir === ".") probedDirs.add(".");
+    else if (dir !== ".." && !dir.startsWith("../") && !dir.startsWith("/") && !/^[A-Za-z]:/.test(dir)) probedDirs.add(dir);
   }
   const text = await readCapped(repo, chosen.file, notExamined);
   if (text === null) return { config: null, file: null, notExamined };

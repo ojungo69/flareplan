@@ -16,8 +16,10 @@ export function formatOf(file: string): Format | null {
   return null;
 }
 
-async function namesIn(repo: string, rel: string): Promise<{ files: string[]; dirs: string[] }> {
-  const entries = await readdir(await safePath(repo, rel || "."), { withFileTypes: true });
+async function namesIn(repo: string, rel: string, probedDirs?: Set<string>): Promise<{ files: string[]; dirs: string[] }> {
+  const dir = rel || ".";
+  probedDirs?.add(dir);
+  const entries = await readdir(await safePath(repo, dir), { withFileTypes: true });
   const files = CONFIG_NAMES.filter((n) => entries.some((e) => e.name === n && e.isFile()));
   // Symlinks are neither files nor directories here, so they are never followed.
   const dirs = entries.filter((e) => e.isDirectory() && !e.name.startsWith(".") && e.name !== "node_modules");
@@ -36,8 +38,9 @@ async function namesIn(repo: string, rel: string): Promise<{ files: string[]; di
 export async function detectConfig(
   repo: string,
   explicit?: string,
+  probedDirs?: Set<string>,
 ): Promise<{ chosen: { format: Format; file: string } | null; candidates: string[]; incompleteReason?: "other" | "too_large" }> {
-  const root = await namesIn(repo, "").catch(() => null);
+  const root = await namesIn(repo, "", probedDirs).catch(() => null);
   const candidates = [...(root?.files ?? [])];
   let incompleteReason: "other" | "too_large" | undefined = root === null ? "other" : undefined;
   let level = root?.dirs ?? [];
@@ -49,7 +52,7 @@ export async function detectConfig(
         incompleteReason ??= "too_large";
         break;
       }
-      const found = await namesIn(repo, dir).catch(() => null);
+      const found = await namesIn(repo, dir, probedDirs).catch(() => null);
       if (found === null) incompleteReason = "other";
       else {
         candidates.push(...found.files);

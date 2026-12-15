@@ -3,7 +3,7 @@ import { type Digest, digestText } from "../../core/canonical.ts";
 import type { Scope } from "../../core/schema/common.ts";
 import { CONFIG_NAMES } from "../config/detect.ts";
 import { parseSources } from "./scan.ts";
-import { listFiles, PARSE_TIMEOUT_MS, readInside, WALK_LIMITS } from "./walk.ts";
+import { listFiles, PARSE_TIMEOUT_MS, readInside, recordProbedDir, WALK_LIMITS } from "./walk.ts";
 
 const EXAMPLE = ".dev.vars.example";
 const DECLARATION = /\.d\.[cm]?ts$/;
@@ -26,7 +26,9 @@ export async function collectSecretNames(
   dir = ".",
   notExamined: Scope["not_examined"] = [],
   read: { path: string; digest: Digest; parsed: boolean }[] = [],
+  probedDirs?: Set<string>,
 ): Promise<{ name: string; source: string }[]> {
+  recordProbedDir(probedDirs, dir);
   const out = new Map<string, string>();
   const add = (name: string, source: string) => {
     if (!declaredNames.has(name) && !out.has(name)) out.set(name, source);
@@ -40,7 +42,7 @@ export async function collectSecretNames(
   for (const m of text?.matchAll(ENTRY) ?? []) add(m[1]!, example);
   // A sub-directory with its own Wrangler or cf config is another Worker: its `interface Env` names its secrets.
   const otherWorker = (names: string[]) => CONFIG_NAMES.some((c) => names.includes(c));
-  const paths = await listFiles(repo, dir, (n) => DECLARATION.test(n), notExamined, MAX_DECLARATION_FILES, otherWorker);
+  const paths = await listFiles(repo, dir, (n) => DECLARATION.test(n), notExamined, MAX_DECLARATION_FILES, otherWorker, { probedDirs });
   const files = [];
   for (const path of paths) {
     const t = await readInside(repo, path, WALK_LIMITS.maxFileBytes, notExamined);
