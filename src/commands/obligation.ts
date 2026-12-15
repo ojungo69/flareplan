@@ -2,6 +2,7 @@ import { knownAccountHashes } from "../core/engine.ts";
 import { FlareplanError } from "../core/errors.ts";
 import { assertId } from "../core/ids.ts";
 import { openLedger } from "../core/ledger.ts";
+import { containsHomePath } from "../core/paths.ts";
 import { cleanStoredReason, redactField } from "../core/redact.ts";
 import type { Obligation } from "../core/schema/records.ts";
 import { findObligation, remoteAllowedUntrusted, shownRemoteAllowed } from "../protocol/attest.ts";
@@ -26,13 +27,24 @@ export const obligation: Command = (argv, ctx) =>
     assertId(id, "OBL");
     requireTty("obligation waive");
     const root = await stateRootFor(flags, ctx);
-    const ledger = await openLedger(root);
-    const { d, o } = findObligation(await ledger.list("Decision"), id);
-    // Free text is pattern-redacted before it is stored (spec §14).
+    // Free text is sanitized and redacted before it is stored (spec §14).
     const cleaned = cleanStoredReason(redactField(reason, known), { accountIds: known.accountIds, accountHashes: await knownAccountHashes(root) });
     if (!cleaned || cleaned.length > MAX_REASON) {
-      throw new FlareplanError("E_VALIDATION", { path: "--reason", expected: `1 to ${MAX_REASON} characters after cleaning` });
+      throw new FlareplanError("E_VALIDATION", {
+        path: "--reason",
+        expected: `1 to ${MAX_REASON} characters after cleaning`,
+        got: cleaned === "" ? "missing" : "too_long",
+      });
     }
+    if (containsHomePath(cleaned)) {
+      throw new FlareplanError("E_VALIDATION", {
+        path: "--reason",
+        expected: "a reason without home-directory paths",
+        got: "contains_home_path",
+      });
+    }
+    const ledger = await openLedger(root);
+    const { d, o } = findObligation(await ledger.list("Decision"), id);
     const waived: Obligation = { ...o, status: "waived", waived_reason: cleaned };
     const { revision, parent_revision: _p, updated_at: _u, updated_by: _b, schema_version: _s, kind: _k, ...content } = d;
     const written = await ledger.write(

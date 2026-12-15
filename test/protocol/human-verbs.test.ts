@@ -3,7 +3,10 @@ import { mkdir, readFile, stat, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { isTrusted } from "../../src/commands/trust.ts";
+import { digestText } from "../../src/core/canonical.ts";
 import { loadModel } from "../../src/core/engine.ts";
+import { setHome } from "../../src/core/home-path.ts";
+import { saveRegistry } from "../../src/core/registry.ts";
 import { Obligation } from "../../src/core/schema/records.ts";
 import { writeAdr } from "../../src/protocol/review.ts";
 import { madrLangOf } from "../../src/report/madr.ts";
@@ -156,12 +159,44 @@ describe("flareplan obligation waive", () => {
     }
   });
 
+  it("redacts registry-hashed account IDs and hidden-char-split tokens before persisting", async () => {
+    const { decision, obligation } = await seedDecision(s);
+    const hex = (label: string) => createHash("sha256").update(label).digest("hex").slice(0, 32);
+    const knownAcct = hex("registry-known");
+    const ctxAcct = hex("contextual-known");
+    const email = ["ops", "example.test"].join("@");
+    const splitToken = ["sk", "-", "0123456789", "\u200b", "abcdefghijklmno"].join("");
+    await saveRegistry({ version: 1, projects: [], accounts: [{ label: "staging", hash: digestText(knownAcct) }] });
+
+    const reason = `Approved by ${email} for account_id ${ctxAcct} and bare ${knownAcct} ref ${splitToken}`;
+    const { exit } = await withTty(true, () => run(s, ["obligation", "waive", obligation.id, "--reason", reason]));
+    expect(exit).toBe(0);
+
+    const root = await s.root();
+    const rawDecision = await readFile(join(root.ledger, "decisions", `${decision.id}.json`), "utf8");
+    for (const secret of [email, ctxAcct, knownAcct, "sk-0123456789"]) {
+      expect(rawDecision).not.toContain(secret);
+    }
+    const stored = await readDecision(s, decision.id);
+    expect(stored.obligations[0]!.waived_reason).toBe(
+      "Approved by <redacted> for account_id <account> and bare <account> ref <redacted>",
+    );
+  });
+
   it("refuses an empty or oversized cleaned waiver without writing a revision", async () => {
     const { decision, obligation } = await seedDecision(s);
-    for (const reason of ["\u200b", "r".repeat(489) + " Bearer x"]) {
+    const shortEmail = ["a", "b.co"].join("@"); // 6 chars -> "<redacted>" (10 chars), +4 chars
+    const expanded = `${"x".repeat(493)} ${shortEmail}`; // 500 chars raw, 504 chars after redaction
+    expect(expanded.length).toBe(500);
+    for (const [reason, got] of [
+      ["\u200b", "missing"],
+      ["\u200b\u200c\ufeff", "missing"],
+      ["r".repeat(489) + " Bearer x", "too_long"],
+      [expanded, "too_long"],
+    ] as const) {
       const result = await withTty(true, () => run(s, ["obligation", "waive", obligation.id, "--reason", reason]));
       expect(result.exit).toBe(2);
-      expect(result.env.errors[0]).toMatchObject({ code: "E_VALIDATION", path: "--reason" });
+      expect(result.env.errors[0]).toMatchObject({ code: "E_VALIDATION", path: "--reason", got });
       expect((await readDecision(s, decision.id)).revision).toBe(decision.revision);
     }
   });
@@ -173,6 +208,25 @@ describe("flareplan obligation waive", () => {
     expect(result.exit).toBe(0);
     expect(result.raw).not.toContain("fixture-person");
     expect((await readDecision(s, decision.id)).obligations[0]!.waived_reason).toBe("<redacted>");
+  });
+
+  it("redacts custom home paths configured via setHome before persisting", async () => {
+    const { decision, obligation } = await seedDecision(s);
+    const customHome = ["", "srv", "custom-user"].join("/");
+    setHome(customHome);
+    try {
+      const result = await withTty(true, () =>
+        run(s, ["obligation", "waive", obligation.id, "--reason", `verified under ${customHome}/repo`]),
+      );
+      expect(result.exit).toBe(0);
+      expect(result.raw).not.toContain("custom-user");
+      const root = await s.root();
+      const rawDecision = await readFile(join(root.ledger, "decisions", `${decision.id}.json`), "utf8");
+      expect(rawDecision).not.toContain("custom-user");
+      expect((await readDecision(s, decision.id)).obligations[0]!.waived_reason).toBe("<redacted>");
+    } finally {
+      setHome(null);
+    }
   });
 });
 
