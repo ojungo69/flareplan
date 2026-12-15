@@ -4,7 +4,7 @@ import { join, resolve, sep } from "node:path";
 import { actionsOf, makeAction, NOT_INITIALIZED } from "../core/actions.ts";
 import { digest } from "../core/canonical.ts";
 import { FlareplanError } from "../core/errors.ts";
-import { type LedgerProblem, openLedger } from "../core/ledger.ts";
+import { type LedgerProblem, type LedgerRecords, openLedger } from "../core/ledger.ts";
 import { flareplanHome, type StateRoot } from "../core/paths.ts";
 import type { CheckResult } from "../core/schema/records.ts";
 import { renderSummary } from "../report/markdown.ts";
@@ -101,16 +101,27 @@ export function problemResult(problem: Problem, path: string): CheckResult {
   };
 }
 
-/** ledger.verify as results. An unreadable ledger directory (a symlink) is itself a problem, not a crash. */
-export async function ledgerProblems(root: StateRoot): Promise<{ problem: Problem; path: string }[]> {
+export interface VerifiedLedger {
+  problems: { problem: Problem; path: string }[];
+  records: LedgerRecords | null;
+}
+
+/** ledger.verifyAndLoad as results. An unreadable ledger directory (a symlink) is itself a problem, not a crash. */
+export async function verifyLedger(root: StateRoot): Promise<VerifiedLedger> {
   try {
-    return (await (await openLedger(root)).verify()).map((p) => ({ problem: p.problem, path: p.file }));
+    const { problems, records } = await (await openLedger(root)).verifyAndLoad();
+    return { problems: problems.map((p) => ({ problem: p.problem, path: p.file })), records };
   } catch (e) {
-    if (e instanceof FlareplanError && e.code === "E_SYMLINK") return [{ problem: "unreadable", path: "ledger" }];
+    if (e instanceof FlareplanError && e.code === "E_SYMLINK") return { problems: [{ problem: "unreadable", path: "ledger" }], records: null };
     // An unreadable ledger directory (EACCES from readdir) is a finding too, not an internal error.
-    if (FS_ERRORS.has((e as NodeJS.ErrnoException).code ?? "")) return [{ problem: "unreadable", path: "ledger" }];
+    if (FS_ERRORS.has((e as NodeJS.ErrnoException).code ?? "")) return { problems: [{ problem: "unreadable", path: "ledger" }], records: null };
     throw e;
   }
+}
+
+/** ledger.verify as results. An unreadable ledger directory (a symlink) is itself a problem, not a crash. */
+export async function ledgerProblems(root: StateRoot): Promise<{ problem: Problem; path: string }[]> {
+  return (await verifyLedger(root)).problems;
 }
 
 export interface Walk {
