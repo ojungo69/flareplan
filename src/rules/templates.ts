@@ -3,6 +3,18 @@ import { FlareplanError } from "../core/errors.ts";
 
 export type ObligationKind = "concurrent-claims" | "duplicate-delivery" | "batch-partial-failure" | "propagation-measure";
 
+export const OBLIGATION_KINDS: readonly ObligationKind[] = [
+  "concurrent-claims",
+  "duplicate-delivery",
+  "batch-partial-failure",
+  "propagation-measure",
+];
+
+export interface SubjectTemplateParts {
+  tag: string;
+  slug: string;
+}
+
 export interface TemplateParams {
   /** The code fact key the obligation is about, e.g. "kv.read-then-write:src/booking.ts#claimSlot". */
   subject: string;
@@ -17,14 +29,29 @@ function tag(subject: string): string {
   return sha256Hex(subject).slice(0, 8);
 }
 
+/** Computes the 8-hex-digit tag and normalized file slug once per subject. */
+export function subjectTemplateParts(subject: string): SubjectTemplateParts {
+  return {
+    tag: tag(subject),
+    slug: subject.replace(/[^A-Za-z0-9]+/g, "-").replace(/^-|-$/g, "").toLowerCase().slice(0, 40),
+  };
+}
+
+export function obligationKeyFromTag(kind: ObligationKind, subjectTag: string): string {
+  return `${kind}-${subjectTag}`;
+}
+
+export function obligationFileFromParts(kind: ObligationKind, parts: SubjectTemplateParts): string {
+  return `flareplan-tests/${kind}-${parts.slug}-${parts.tag}.test.ts`;
+}
+
 /** The obligation key the template suggests. An obligation whose ID starts with OBL-<key>- is recognized as this proof. */
 export function obligationKey(kind: ObligationKind, subject: string): string {
-  return `${kind}-${tag(subject)}`;
+  return obligationKeyFromTag(kind, tag(subject));
 }
 
 export function obligationFile(kind: ObligationKind, subject: string): string {
-  const slug = subject.replace(/[^A-Za-z0-9]+/g, "-").replace(/^-|-$/g, "").toLowerCase().slice(0, 40);
-  return `flareplan-tests/${kind}-${slug}-${tag(subject)}.test.ts`;
+  return obligationFileFromParts(kind, subjectTemplateParts(subject));
 }
 
 // Every template fails until the agent fills it in: a skeleton that passed would be a fake proof (spec §9.5).
@@ -120,10 +147,11 @@ export function obligationTemplate(kind: ObligationKind, params: TemplateParams)
   const imports = kind === "propagation-measure" ? 'import { describe, it } from "vitest";' : 'import { describe, expect, it } from "vitest";';
   // A test against the real service is level 2, so attest runs it only with the user's OK; the other kinds are local.
   const level = kind === "propagation-measure" ? 2 : 1;
-  const values = { subject: params.subject, maxSeconds: max ?? null, obligationKey: obligationKey(kind, params.subject), level };
+  const parts = subjectTemplateParts(params.subject);
+  const values = { subject: params.subject, maxSeconds: max ?? null, obligationKey: obligationKeyFromTag(kind, parts.tag), level };
   const content = [imports, ...header(kind, max ?? null), ...BODY[kind], ""]
     .join("\n")
     // One pass with a replacer function: a string replacement would read `$'` or `$&` in the subject as a pattern, and a second pass would rewrite a placeholder spelled inside the subject.
     .replace(/\{\{(subject|maxSeconds|obligationKey|level)\}\}/g, (_, k: keyof typeof values) => JSON.stringify(values[k]));
-  return { file: obligationFile(kind, params.subject), content };
+  return { file: obligationFileFromParts(kind, parts), content };
 }
