@@ -1,0 +1,236 @@
+[
+  {
+    "id": "S01",
+    "language": "ja",
+    "query": "Workers Free と KV で、店舗案内の文言を世界に配信しています。全体で1日4万回の読み取り、更新は日中に数回、合計20 MBです。古い案内がしばらく残ってもよく、反映期限はありません。今の速度に不満はなく、追加費用とベータ機能は避けたいです。構成を変える価値はありますか？",
+    "existing": [
+      "workers",
+      "kv"
+    ],
+    "workers_plan": "free",
+    "constraints": {
+      "budget": "No added cost",
+      "maturity": "Stable features only",
+      "freshness": "No hard deadline"
+    },
+    "usage": {
+      "reads_per_day": 40000,
+      "writes_per_day": "A few spaced updates",
+      "stored_mb": 20
+    }
+  },
+  {
+    "id": "S02",
+    "language": "en",
+    "query": "Our teaching portal runs on Workers Free. Each student needs a private Git remote they can clone and push to, starting with the files at one template revision and none of its older commits or other branches. We need to provision these from our backend. Including the template, expect 60 MB total, at most 12 MB per repo and under 300 operations a day. No paid plan, self-hosting or previews. What fits?",
+    "existing": [
+      "workers"
+    ],
+    "workers_plan": "free",
+    "constraints": {
+      "budget": "No paid plan",
+      "maturity": "GA only",
+      "operations": "Managed service, no template history"
+    },
+    "usage": {
+      "storage_mb": 60,
+      "largest_repository_mb": 12,
+      "operations_per_day_max": 300
+    }
+  },
+  {
+    "id": "S03",
+    "language": "ja",
+    "query": "Workers Paid と R2 を使っています。取引先が直接置く incoming/ 配下のCSVを月3万件、分割アップロードの完了分も含めて取り込みたいです。保存先の定期巡回はやめたいです。重複防止キーを受け付ける外部の登録APIが一時停止したら再試行し、失敗分は担当者が翌日確認できるようにしたいです。各ファイルのキーは一意で、二重登録は不可です。少額の従量課金と公開ベータは許容します。どうつなぎますか？",
+    "existing": [
+      "workers",
+      "r2"
+    ],
+    "workers_plan": "paid",
+    "constraints": {
+      "budget": "Small usage charges acceptable",
+      "maturity": "Public beta allowed",
+      "delivery": "No polling or duplicate registrations, external API accepts idempotency keys, next-day failure review"
+    },
+    "usage": {
+      "uploads_per_month": 30000,
+      "keys": "Unique per file"
+    }
+  },
+  {
+    "id": "S04",
+    "language": "en",
+    "query": "Our ticket site sits behind a proxied Cloudflare zone and Workers Paid. At the next sale, 25,000 visitors may arrive in five minutes. We want a managed browser waiting page scheduled in advance, with arrivals queued before opening and shuffled at the start. No custom admission system, previews or extra spend. I don't know our zone tier or contract add-ons. Can we commit to this today?",
+    "existing": [
+      "workers"
+    ],
+    "workers_plan": "paid",
+    "constraints": {
+      "budget": "No added cost",
+      "maturity": "GA only",
+      "zone": "Proxied, tier and add-ons unknown",
+      "admission": "Scheduled pre-queue and shuffle, managed only"
+    },
+    "usage": {
+      "visitors": 25000,
+      "window_minutes": 5
+    }
+  },
+  {
+    "id": "S05",
+    "language": "ja",
+    "query": "Workers Free から別会社の公開接続可能な PostgreSQL のプライマリに接続しています。1日最大6万SQL文で、計測すると遠距離の接続確立に時間がかかります。接続を使い回したい一方、権限変更の直後に古い判定を返せません。DB移行も追加料金も不可です。公開ベータは試せます。何を選び、どの設定に注意すべきですか？",
+    "existing": [
+      "workers"
+    ],
+    "workers_plan": "free",
+    "constraints": {
+      "budget": "No added cost",
+      "maturity": "Public beta allowed",
+      "database": "Keep existing publicly reachable external PostgreSQL primary",
+      "freshness": "No stale permission checks"
+    },
+    "usage": {
+      "sql_statements_per_day_max": 60000
+    }
+  },
+  {
+    "id": "S06",
+    "language": "en",
+    "query": "We use Workers Paid and already pay for R2. We ingest 20 GB of telemetry a month. We want managed SQL filtering before storage and Apache Iceberg tables our existing Spark jobs can read through a REST catalog. We won't run ingestion or metadata servers. Occasional ad hoc SQL without starting Spark would be useful if inexpensive. GA only, with modest metered charges allowed. Which pieces actually matter?",
+    "existing": [
+      "workers",
+      "r2"
+    ],
+    "workers_plan": "paid",
+    "constraints": {
+      "budget": "Modest usage charges allowed",
+      "maturity": "GA only",
+      "interoperability": "Keep Spark and open Iceberg REST access",
+      "optional": "Occasional serverless SQL"
+    },
+    "usage": {
+      "telemetry_gb_per_month": 20
+    }
+  },
+  {
+    "id": "S07",
+    "language": "en",
+    "query": "We have one modern D1 database on Workers Free, 120 MB, about 80,000 rows read and 3,000 rows written per day. We need a way to undo a bad import discovered up to three days later, to the nearest minute. We can stop writes and roll the whole database back. Do we need to run a backup job for this? No extra fees or experimental features.",
+    "existing": [
+      "workers",
+      "d1"
+    ],
+    "workers_plan": "free",
+    "constraints": {
+      "budget": "No added cost",
+      "maturity": "Stable features only",
+      "recovery": "Whole database rollback acceptable, writes can pause"
+    },
+    "usage": {
+      "databases": 1,
+      "storage_mb": 120,
+      "rows_read_per_day": 80000,
+      "rows_written_per_day": 3000,
+      "recovery_window_days": 3,
+      "precision_minutes": 1
+    }
+  },
+  {
+    "id": "S08",
+    "language": "ja",
+    "query": "Workers Paid で配送状況のイベントを1日100 MBほど受けます。分析と品質管理の2チームがそれぞれ全件を別のペースで読み、後から加わるチームも直近14日分を最初から読み直せるようにしたいです。自前で履歴や読み取り位置は管理しません。検証環境なので公開ベータ可、少額の従量課金も可です。どの仕組みが合いますか？",
+    "existing": [
+      "workers"
+    ],
+    "workers_plan": "paid",
+    "constraints": {
+      "budget": "Small usage charges acceptable",
+      "maturity": "Public beta allowed for pilot",
+      "delivery": "Independent consumption and replay, managed offsets"
+    },
+    "usage": {
+      "event_mb_per_day": 100,
+      "retention_days": 14,
+      "initial_readers": 2
+    }
+  },
+  {
+    "id": "S09",
+    "language": "en",
+    "query": "Our video review portal runs on Workers, tier unknown. Creators upload 4K English clips directly from a browser. We need managed adaptive playback and both English and Japanese subtitles. Can the same service generate both and show a full-resolution preview before encoding finishes? Expect 600 stored minutes and 2,000 delivered minutes per month. Public betas are fine, and we can spend about $15 a month for video hosting, excluding translation.",
+    "existing": [
+      "workers"
+    ],
+    "workers_plan": "unknown",
+    "constraints": {
+      "budget": "About USD 15 per month for video hosting, translation excluded",
+      "maturity": "Public beta allowed",
+      "media": "4K input, English audio, English and Japanese subtitles"
+    },
+    "usage": {
+      "stored_video_minutes": 600,
+      "delivered_video_minutes_per_month": 2000
+    }
+  },
+  {
+    "id": "S10",
+    "language": "ja",
+    "query": "Workers Paid と D1 の申請システムです。月500件ほど、外部APIで下書きを作り、担当者の承認通知を最長72時間待ってから公開します。期限切れなら公開しません。処理が中断しても続きから再開し、一時失敗を再試行したいです。公開APIは重複防止キーに対応しています。自前の定期巡回は避けたいです。少額の従量課金と公開ベータは許容します。どんな構成が適切ですか？",
+    "existing": [
+      "workers",
+      "d1"
+    ],
+    "workers_plan": "paid",
+    "constraints": {
+      "budget": "Small usage charges acceptable",
+      "maturity": "Public beta allowed",
+      "execution": "No polling, publish only after approval, API supports idempotency keys"
+    },
+    "usage": {
+      "applications_per_month": 500,
+      "approval_deadline_hours": 72
+    }
+  },
+  {
+    "id": "S11",
+    "language": "ja",
+    "query": "Workers Paid で公開マニュアルを配信し、同じCloudflareアカウントで独自ドメインを管理しています。外部エージェントが標準的な検索先を自動発見して、意味とキーワードの両方でページを引けるようにしたいです。手作業を避け、APIで有効化したいです。月800万トークンのテキスト取り込みと月3千件の検索を見込みます。公開ベータ可、少額の従量課金は予算化できます。何を有効にし、どの費用を見ますか？",
+    "existing": [
+      "workers"
+    ],
+    "workers_plan": "paid",
+    "constraints": {
+      "budget": "Small usage charges acceptable",
+      "maturity": "Public beta allowed",
+      "domain": "Public documentation, Cloudflare zone on same account",
+      "setup": "Programmatic activation and discoverable hybrid search"
+    },
+    "usage": {
+      "text_ingestion_tokens_per_month": 8000000,
+      "hybrid_queries_per_month": 3000
+    }
+  },
+  {
+    "id": "S12",
+    "language": "en",
+    "query": "Our Workers Free portal needs private storage for CAD files up to 50 MB each. After sign-in, a browser should upload straight to storage with permission for one object for ten minutes. No file bytes should pass through our app. We expect 6 GB stored, 300 uploads and 500 downloads a month. We can enable separate billing but want to stay within included usage. No experimental services. A searchable project-and-date index would be useful later, but can wait. What should we start with?",
+    "existing": [
+      "workers"
+    ],
+    "workers_plan": "free",
+    "constraints": {
+      "budget": "Separate billing acceptable, target included usage",
+      "maturity": "Stable features only",
+      "upload": "Direct browser upload, temporary object-scoped permission",
+      "optional": "Future project and date lookup"
+    },
+    "usage": {
+      "storage_gb": 6,
+      "uploads_per_month": 300,
+      "downloads_per_month": 500,
+      "permission_minutes": 10,
+      "max_file_mb": 50
+    }
+  }
+]

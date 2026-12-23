@@ -87,3 +87,7 @@ export const NOT_INITIALIZED = makeAction("not-initialized", {
   argv: ["init"],
   doneWhen: "flareplan.yaml exists in the state root",
 });
+
+export function reviewSourceAction(id: string, blocking: string[] = []): Action {
+  return makeAction(`needs-review:${id}`, { kind: "ask_user", actor: "user", blocking, template: "fact_needs_review", argv: ["facts", "review", id], doneWhen: `fact ${id} no longer needs review` });
+}

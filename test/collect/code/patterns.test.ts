@@ -147,18 +147,37 @@ describe("env.use", () => {
     expect(scan(text("e, slot")).notExamined).toEqual([{ item: "src/index.ts:4", reason: "unresolved_binding_read" }]);
     expect(scan(text("env, slot")).notExamined).toEqual([{ item: "src/index.ts:4", reason: "unresolved_binding_read" }]);
     expect(scan(text("e: Env, slot")).notExamined).toEqual([]);
+    expect(scan(text("this: Env, e, slot")).notExamined).toEqual([{ item: "src/index.ts:4", reason: "unresolved_binding_read" }]);
+    expect(scan(text("this: void, e: Env, slot")).notExamined).toEqual([]);
     expect(scan(text("{ KV }, slot")).notExamined).toEqual([{ item: "src/index.ts:4", reason: "unresolved_binding_read" }]);
   });
 
-  it("does not report the env handed to same-file or relative code, or to the platform", () => {
+  it("defers only a relative call to the walker, skipping a typed local and a platform constructor", () => {
     const r = scan(
       'import { book } from "./booking";\nimport { DurableObject } from "cloudflare:workers";\nfunction local(env: Env) { return env; }\nexport default { async fetch(req, env) { local(env); return book(env, req); } };\nexport class Room extends DurableObject { constructor(ctx, env) { super(ctx, env); } }\n',
     );
+    expect(r.envCalls).toEqual([{ spec: "./booking", imported: "book", index: 0, item: "src/index.ts:4" }]);
     expect(r.notExamined).toEqual([]);
   });
 
   it("does not report a binding only tested by a conditional", () => {
     expect(scan("export function f(env: Env) { return env.KV ? 1 : 0; }\n", { KV: "kv" }).notExamined).toEqual([]);
+  });
+
+  it("accounts for a handler's erased this without confusing request properties with env bindings", () => {
+    const r = scan("export default { fetch(this: void, r, e) { return r.url + e.K; } };");
+    expect(ofKind(r.facts, "env.use").map((f) => f.binding)).toEqual(["K"]);
+  });
+
+  it("does not treat platform calls or a conditional test as handing off the env", () => {
+    const r = scan(`import { withEnv } from "cloudflare:workers";
+      import { get } from "./helper";
+      export default { async fetch(r, env) {
+        withEnv(env, () => null);
+        return get(env ? { ctx: r } : {});
+      } };`);
+    expect(r.envCalls).toBeUndefined();
+    expect(r.notExamined).toEqual([]);
   });
 
   // Pins the shortcut in ast.ts envTyped: an untyped env under another name is not followed; its binding reads are reported.

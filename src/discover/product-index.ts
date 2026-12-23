@@ -1,4 +1,4 @@
-import { readFileSync } from "node:fs";
+import { catalogFile } from "../core/catalog-file.ts";
 import { fetchPage } from "../collect/sources/fetcher.ts";
 import { isShareableSourceText, redactSourceText } from "../collect/sources/public-text.ts";
 import { isPortfolioCanonicalRedirect, PORTFOLIO_URL } from "../collect/sources/portfolio-url.ts";
@@ -59,7 +59,7 @@ type Snapshot = { as_of: string; directory: Listing[]; llms: Listing[]; portfoli
 let packaged: Snapshot | undefined;
 
 function packagedIndex(): Snapshot {
-  packaged ??= JSON.parse(readFileSync(new URL("../../catalog/product-index.json", import.meta.url), "utf8")) as Snapshot;
+  packaged ??= catalogFile("product-index.json") as Snapshot;
   return packaged;
 }
 

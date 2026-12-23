@@ -6,6 +6,215 @@ All notable changes to FlarePlan are recorded here. The format follows
 
 ## [Unreleased]
 
+## [0.10.1] - 2026-12-14
+
+### Fixed
+
+- Preserve Changelog URLs with version dots, uppercase letters and underscores in searches and
+  recommendations. Version 0.10.0 reported a partial read and skipped a new Workers AI post.
+  Invalid links still leave the result incomplete. [What we checked](docs/eval/product-coverage.md#changelog-link-formats)
+
+## [0.10.0] - 2026-12-14
+
+### Added
+
+- Install the FlarePlan skill and local MCP server in [Oh My Pi](docs/mcp-clients.md#add-the-plugin).
+  The marketplace pins the plugin directory to the release tag. A prepared copy can use a
+  project you explicitly select.
+
+### Fixed
+
+- Look for the original requirement in official Blog archive URLs, even when no role or
+  familiar product matches. Recognize short names such as D1 in requests for updates.
+- Find Rules from searches for Single Redirects, Bulk Redirects or URL forwarding in English
+  and Japanese. Keep access and suitability open for review.
+- Keep a visible product link when a Blog summary repeats a matching passage in the body.
+  A link provides a lead for verification. It cannot establish a product's suitability.
+- Stop public research requests when the client cancels a tool call. Other calls keep running.
+- Reuse a verified server file after an interrupted runtime download.
+
+## [0.9.0] - 2026-12-14
+
+### Changed
+
+- Install directly from GitHub in Codex, Claude Code, Grok Build or Antigravity.
+  For manual public research, the same standalone MCP server is available as
+  `flareplan-0.9.0.mjs`. The release's `SHA256SUMS` covers this file.
+- Keep using the CLI, offline checks, project-specific MCP servers and optional hooks from a
+  [source checkout](docs/mcp-clients.md#install-from-a-source-tag). Use Node.js and pnpm to set it up.
+
+### Removed
+
+- Retire npm distribution, package-manager launchers and Bun support. The release workflow no
+  longer requests publishing credentials, stages a package or builds a package archive.
+  Previous GitHub releases are unchanged. See [switch installations](docs/mcp-clients.md#switch-installations)
+  to move an existing plugin to this version.
+
+## [0.8.0] - 2026-12-14
+
+### Added
+
+- Install directly from GitHub in Codex, Claude Code, Grok Build and Antigravity CLI on macOS or
+  glibc Linux (arm64 and x64). No preinstalled JavaScript runtime or package manager is required.
+  The first connection downloads a pinned public MCP server and a private Node.js runtime. The
+  launcher verifies downloads and cached files against SHA-256 digests shipped with the plugin.
+  A new connection can resume a runtime transfer interrupted by a client timeout.
+- The standalone release file includes the service catalog, the same public research commands and
+  dependency notices. Its only tools are recommendation, product search and comparison.
+
+### Changed
+
+- Keep service selection and permission boundaries in the main skill. Move detailed project
+  procedures to a linked reference so Antigravity reads the full skill. Add a shared plugin icon.
+- The default plugin has no project hooks. If you used Claude Code hooks from a checkout, prepare
+  a local copy with `--claude-hooks` and load that copy. Existing repository trust checks still apply.
+  Manual MCP registration, local CLI installs and `--advice-repo` remain available.
+
+## [0.7.0] - 2026-12-14
+
+### Added
+
+- Use one GitHub release archive with npm, pnpm, Bun or Yarn. The new `flareplan-plugin` executable
+  prepares a local copy for coding agents. No global package installation is required.
+- Read ranked options, existing products, uncovered jobs, missing plan evidence and release-stage conflicts
+  directly in the terminal. Use `--lang ja` for Japanese comparison labels. The JSON and MCP results
+  still include the original evidence and its provenance.
+- Compare Web Search API through AI Gateway with retrieval from an existing collection. Keep public
+  search, model routing, browser automation and one-page exports separate.
+- Distinguish a public HTTP application behind NAT from a custom TCP proxy. For Spectrum, show the
+  Enterprise and add-on conditions specific to an IP or DNS origin.
+- Check presigned R2 downloads separately from uploads. Show the hostname and URL reuse constraints.
+- Include the evidence for each mandatory integration in discovery and review packets.
+- Follow a new Cloudflare announcement into a comparison. `emerging.investigations` connects each
+  matching job to product pages, supporting components and conditions worth checking.
+- Use the official Changelog tags and visible Blog links to distinguish similarly named services.
+  Keep ambiguous announcements for research without guessing a provider.
+- See pricing, availability, limit, integration and migration passages in `condition_excerpts` even
+  for a service outside the capability catalog. These passages cannot establish account eligibility.
+- Compare saved decisions with relevant announcements in `changes --updates`. The new
+  `decision_updates` results include the timing relative to a decision revision. They do not
+  change that decision or create a persistent impact.
+
+### Changed
+
+- Load CLI commands on demand and reuse search terms from identical public inventory fields.
+  A changed Blog sitemap is parsed again after each fresh read. Only unchanged content can reuse
+  the parsed data. See the [timings and full-output checks](docs/eval/performance.md).
+- The reviewed catalog now has 34 products, 52 capabilities and plan conditions for 33 products.
+  A private preview or a provider billing requirement can leave access unverified.
+- Check the required components even when an agent proposes an alternative in a short role phrase.
+  When a partial option and its complete extension need the same purchase, show the complete option
+  first if it adds no plan change or stage conflict.
+- Show up to four articles from one source when independent jobs would otherwise lose a direct
+  match. Report the publication days covered by the sample separately from the retrieval time.
+
+### Fixed
+
+- Compare a public lookup with a private collection even when a gateway already performs a
+  separate job. Keep excluded operations out of the comparison when a shorter role repeats them.
+- Distinguish a continuous feed into Iceberg from an analysis of existing records. An optional
+  SQL reader can remain an alternative without becoming a required component.
+- `evidence.integrity` version 20 reports missing support for required integrations in a selected
+  proposal. Reviewer judgments cannot rely on a retired fact or one set aside during source review.
+
+## [0.6.0] - 2026-12-13
+
+### Added
+
+- Compare one required job at a time in `role_comparisons`. Check the reference design and components
+  still needed elsewhere, alternatives with individual capability evidence, and separate leads from
+  recent announcements, new listings and the actual excerpts from product documentation.
+- Check which requested roles a design maps and which still need evidence. A role that depends on another
+  service needs that intermediary in the same design. Compare the existing combination when it already
+  covers the work.
+- Recheck 11 official integration examples, including Dynamic Workflows, Queues with Browser Run,
+  Basin ingestion and queries, and processing an image before storage or at delivery.
+  The catalog now includes form handling on an existing Pages site.
+- Run `pnpm eval:familiarity` to compare results with and without background about familiar services.
+  It also flags new additions outside the target set for separate inspection.
+  The [study](docs/eval/service-selection.md) explains the limits of the regression cases.
+
+### Changed
+
+- Bring jointly mapped designs forward when they have no known plan change, additional purchase
+  or requested release-stage conflict. Preserve partial options and open questions. Check actual
+  project fit separately.
+- Keep evidence about a proposed database migration or scheduled scan in view when the request
+  asks whether it is needed. The optional `comparison_only_capabilities` list distinguishes those
+  comparisons from required work.
+- Show `form_handler_conflict` and ask which handler receives each form when assignments overlap.
+  Consider one evidenced remaining job from the original request when the supplied roles omit it.
+- Distinguish model routing, embedding inference and indexing. Keep origin recovery separate from
+  unrelated database mentions. Preserve explicit exclusions and the direction of image processing.
+
+## [0.5.1] - 2026-12-13
+
+### Fixed
+
+- Prefer a direct match for the requested job over an incidental mention of a related term when
+  choosing announcement excerpts. Check a second job independently. The `direct_role_indexes`
+  in each lead identify matches on words from the role itself. The existing `role_indexes`
+  still include related terms and translations.
+
+## [0.5.0] - 2026-12-13
+
+### Added
+
+- Compare the current stack with alternative designs using `recommend` or `flareplan_recommend`.
+  Supply up to four separate jobs with `--roles` or the MCP `roles` array. The tool searches the entire
+  inventory for each one, checks prerequisites and carries explicit constraints across the comparison.
+  Each option shows the role of each service, plan changes, purchases, preview restrictions, unresolved
+  checks, trade-offs and reasons to skip it. An independent search surfaces recent Blog posts,
+  Changelog entries, Wrangler updates and products added since the packaged snapshot. Each announcement
+  identifies which jobs matched its visible title or excerpt, even before a product appears in the indexes.
+- Pass `--advice-repo PATH` when preparing the plugin or starting the MCP server to read one project
+  without enabling any ledger writes. Optional `inputs/profile.yaml` and `inputs/usage.yaml` supply
+  project-specific evidence. Plan checks cover 29 products.
+
+- Prepare a private local marketplace and plugin directory with `node plugin/prepare.mjs .local-plugins`.
+  The GitHub tag supplies a runtime for Codex, Claude Code, Grok Build and Antigravity.
+- Search 217 packaged listing IDs with English and Japanese workload hints. The online indexes continue
+  to surface newly listed products. The public shortlist evaluation separates development cases, fresh
+  requests and an agent's short English search phrases.
+- Compare a requirement with `products compare … --query … --verify` or `flareplan_compare` with
+  `verify: true`. The response rechecks relevant quotations, their context and documented gaps.
+- Add reviewed capability links for Sandbox, Containers, Dynamic Workers, Browser Run, Images, Stream,
+  Turnstile, Email Service, K2, Basin Pipelines, Basin Catalog, Basin SQL, AI Gateway, Flagship and
+  Waiting Room, Pages, Access policies and Load Balancing. The reviewed catalog now covers 31 products
+  and 44 capabilities, including isolated Linux commands, object uploads, event notifications, retention policies,
+  point-in-time recovery and Search for Agents. Check the scope of preview dependencies separately from
+  the parent service. The Sandbox and Artifacts option also cites the official integration example.
+- Refresh recorded evidence and inspect the effect on decisions in a single `changes --refresh-sources`
+  call. The project MCP tool accepts `refresh_sources: true`. Combine it with `updates` or `archive`
+  to check announcements too.
+
+### Changed
+
+- Keep a quotation with changed context open for review. Check the current status of recorded judgments
+  when displaying them again. Check the evidence for release-stage conditions before notifying a decision.
+  Preserve the history of accepted judgments and rejected choices.
+
+### Fixed
+
+- Recheck the selected Vitest configuration and the registered test's local imports before accepting an approval
+  and around both runs. Refuse unsupported inputs and ambiguous paths. Existing approval tokens must be renewed.
+  Validate negative-control variables before recording the obligation. Manual approval of an unknown configuration
+  key now requires its full path.
+- Surface unresolved binding reads across files and withhold a D1 conditional-update mitigation when a trigger
+  may undo it.
+- Keep diagnostic text scoped to the output that displays it. Mask split credentials and home paths before
+  clipping or formatting text, including older records and reports.
+
+- Product search can find candidates for requirements such as preventing double bookings, even when a product's short description omits the requirement. Search and comparison report inferred catalog hints with conditions and dated source links. Japanese phrases keep their English translations together, and product IDs next to Japanese particles remain searchable.
+
+## [0.4.0] - 2026-12-12
+
+### Added
+
+- Install the FlarePlan research skill and its local MCP tools through the native plugin managers in Codex, Claude Code, Grok Build and Antigravity. A tagged source checkout also supplies both executables without a global install.
+- `--updates` searches visible article prose in Cloudflare Blog RSS. `--archive` includes official Blog article sitemaps, selected article pages and additional Developer Changelog pages. Results identify why an article matched and how much of each source was read. Continue through the Blog archive with `--archive-page` and page through matching items with `--publication-offset`.
+- The daily public check measures the announcement sources alongside the product indexes, and publishes a coverage summary and a JSON artifact.
+
 ## [0.3.0] - 2026-12-12
 
 ### Added
@@ -368,7 +577,16 @@ The first release.
   `unknown` for account listings older than 7 days in every rule
   (`docs/superpowers/specs/2026-12-10-decisions.md`).
 
-[Unreleased]: https://github.com/ojungo69/flareplan/compare/v0.3.0...HEAD
+[Unreleased]: https://github.com/ojungo69/flareplan/compare/v0.10.1...HEAD
+[0.10.1]: https://github.com/ojungo69/flareplan/compare/v0.10.0...v0.10.1
+[0.10.0]: https://github.com/ojungo69/flareplan/compare/v0.9.0...v0.10.0
+[0.9.0]: https://github.com/ojungo69/flareplan/compare/v0.8.0...v0.9.0
+[0.8.0]: https://github.com/ojungo69/flareplan/compare/v0.7.0...v0.8.0
+[0.7.0]: https://github.com/ojungo69/flareplan/compare/v0.6.0...v0.7.0
+[0.6.0]: https://github.com/ojungo69/flareplan/compare/v0.5.1...v0.6.0
+[0.5.1]: https://github.com/ojungo69/flareplan/compare/v0.5.0...v0.5.1
+[0.5.0]: https://github.com/ojungo69/flareplan/compare/v0.4.0...v0.5.0
+[0.4.0]: https://github.com/ojungo69/flareplan/compare/v0.3.0...v0.4.0
 [0.3.0]: https://github.com/ojungo69/flareplan/compare/v0.2.0...v0.3.0
 [0.2.0]: https://github.com/ojungo69/flareplan/compare/v0.1.0...v0.2.0
 [0.1.0]: https://github.com/ojungo69/flareplan/releases/tag/v0.1.0

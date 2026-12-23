@@ -7,6 +7,7 @@ updates:
     groups:
       actions:
         patterns: ["*"]
+  # GitHub uses this ecosystem key to maintain pnpm-lock.yaml.
   - package-ecosystem: npm
     directory: /
     schedule:

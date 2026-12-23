@@ -6,8 +6,9 @@ import { shownAsIs } from "../core/output.ts";
 import { isShareableSourceText } from "../collect/sources/public-text.ts";
 import { type IndexedProduct, isDocsPageUrl, isProductIndexUrl, listingText, type ProductIndex, productPageFilter, readScopedPage } from "./product-index.ts";
 import { localQuery, type LocalQuery, relevance } from "./product-search.ts";
+import { reviewTopics } from "./release-signals.ts";
 
-export const RESEARCH_LIMITS = { detail_pages_per_product: 1, related_docs_pages_per_commercial_product: 1, excerpts_per_product: 4, documentation_links_per_product: 6, characters_per_document: 180_000 } as const;
+export const RESEARCH_LIMITS = { detail_pages_per_product: 1, related_docs_pages_per_commercial_product: 1, excerpts_per_product: 4, condition_excerpts_per_product: 3, documentation_links_per_product: 6, characters_per_document: 180_000 } as const;
 type PageRole = "overview" | "index" | "detail" | "commercial_page" | "commercial_redirect" | "related_documentation";
 interface PageRead {
   role: PageRole;
@@ -17,6 +18,7 @@ interface PageRead {
   status: "ok" | "unavailable";
   fetched_at: string | null;
   scan_limited: boolean;
+  suspicious_content: boolean | null;
   body: string;
 }
 interface Excerpt {
@@ -42,9 +44,11 @@ async function read(fetcher: Fetcher, role: PageRole, url: string, accepts: (fin
     const max = RESEARCH_LIMITS.characters_per_document;
     const scan_limited = page.body.length > max;
     const body = scan_limited ? completeParagraphWindow(page.body, max) : page.body;
-    return { role, url: page.url, requested: url, status: "ok", fetched_at: now, scan_limited, body };
+    // Only a complete scan can rule out suspicious content.
+    const suspicious_content = isSuspicious(body) || (scan_limited ? null : false);
+    return { role, url: page.url, requested: url, status: "ok", fetched_at: now, scan_limited, body, suspicious_content };
   } catch {
-    return { role, url, requested: url, status: "unavailable", fetched_at: null, scan_limited: false, body: "" };
+    return { role, url, requested: url, status: "unavailable", fetched_at: null, scan_limited: false, suspicious_content: null, body: "" };
   }
 }
 
@@ -86,15 +90,25 @@ function collectDetailLinks(page: PageRead, root: string, owned: (url: string) =
   }
 }
 
+function firstMatchOffset(text: string, query: LocalQuery): number {
+  let hit = text.length;
+  for (const translation of query.translations) {
+    const index = text.search(translation);
+    if (index >= 0) hit = Math.min(hit, index);
+  }
+  for (const match of text.matchAll(/[\p{L}\p{N}]+/gu)) {
+    if (match.index >= hit) break;
+    if (relevance(match[0], query)) return match.index;
+  }
+  return hit === text.length ? 0 : hit;
+}
+
 function quoteWindow(text: string, query: LocalQuery): string {
   // Check the complete unit before clipping, including anything a shortened window would disguise.
   if (!isShareableSourceText(text)) return "";
   if (text.length <= 300) return shownAsIs(text) ? text : "";
   // A long paragraph can match at the end. Return an exact substring the reader can pass straight to sources add.
-  let hit = 0;
-  for (const match of text.matchAll(/[\p{L}\p{N}]+/gu)) {
-    if (relevance(match[0], query)) { hit = match.index; break; }
-  }
+  const hit = firstMatchOffset(text, query);
   const start = Math.max(0, hit - 65);
   const prefix = start === 0 ? 0 : text.slice(start, hit).search(/\s/);
   const from = start > 0 && prefix >= 0 ? start + prefix + 1 : start;
@@ -126,7 +140,20 @@ function excerptScore(text: string, heading: string, query: LocalQuery, marketed
   return query.phrase && !score ? null : score;
 }
 
-function excerpts(page: PageRead, query: LocalQuery): Excerpt[] {
+type Condition = Excerpt & { topics: ReturnType<typeof reviewTopics> };
+
+// A visible sentence about a limit can matter even when the query only named the job.
+// These passages never participate in capability matching or plan verification.
+function recordCondition(hits: Condition[], page: PageRead, text: string, heading: string) {
+  if (!page.fetched_at || page.suspicious_content !== false || hits.length >= RESEARCH_LIMITS.condition_excerpts_per_product) return;
+  if (text === heading || text.length < 12 || /^(?:category\s*:|this is the markdown version of\b)/i.test(text)) return;
+  const topics = reviewTopics("", text);
+  if (!topics.some(t => !hits.some(hit => hit.topics.includes(t)))) return;
+  if (!shownAsIs(text) || !isShareableSourceText(text)) return;
+  hits.push({ requested: page.requested, url: page.url, fetched_at: page.fetched_at, heading, text, topics, score: 0 });
+}
+
+function excerpts(page: PageRead, query: LocalQuery, conditions?: Condition[]): Excerpt[] {
   if (!page.fetched_at) return [];
   const out: Excerpt[] = [];
   const marketed = page.role === "commercial_page" || page.role === "commercial_redirect";
@@ -134,13 +161,14 @@ function excerpts(page: PageRead, query: LocalQuery): Excerpt[] {
   let previousHeading: string | undefined;
   let publicHeading = false;
   for (const { text, heading } of pageSentences(content)) {
-    const score = excerptScore(text, heading, query, marketed);
-    if (score === null) continue;
     if (heading !== previousHeading) {
       previousHeading = heading;
       publicHeading = shownAsIs(heading) && isShareableSourceText(heading);
     }
     if (!publicHeading) continue;
+    if (conditions) recordCondition(conditions, page, text, heading);
+    const score = excerptScore(text, heading, query, marketed);
+    if (score === null) continue;
     const quote = quoteWindow(text, query);
     if (quote) out.push({ requested: page.requested, text: quote, heading, url: page.url, fetched_at: page.fetched_at, score });
   }
@@ -181,19 +209,16 @@ function rankedExcerpts(hits: Excerpt[]) {
   return { total: distinct.size, shown: [...distinct.values()].slice(0, RESEARCH_LIMITS.excerpts_per_product) };
 }
 
-function researchResult(pages: PageRead[], hits: Excerpt[], detail_candidates: number | null, related?: { links?: DocumentationLink[]; hits: Excerpt[]; searchNews: boolean }) {
+function researchResult(pages: PageRead[], hits: Excerpt[], detail_candidates: number | null, condition_excerpts: Condition[] = [],
+  related?: { links?: DocumentationLink[]; hits: Excerpt[]; searchNews: boolean }) {
   const primaryRead = pages.some((p) => ["overview", "detail", "commercial_page"].includes(p.role) && p.status === "ok");
   const own = rankedExcerpts(hits);
   const secondary = rankedExcerpts(related?.hits ?? []);
   return {
-    pages: pages.map(({ body, ...page }) => {
-      // Only a complete scan can rule out suspicious content.
-      const noMatch = page.scan_limited ? null : false;
-      return { ...page, suspicious_content: page.status === "ok" ? isSuspicious(body) || noMatch : null };
-    }),
+    pages: pages.map(({ body, ...page }) => page),
     detail_candidates, documentation_links_total: related?.links?.length ?? null,
     documentation_links: (related?.links ?? []).slice(0, RESEARCH_LIMITS.documentation_links_per_product),
-    matched_excerpts: primaryRead ? own.total : null, excerpts: own.shown,
+    matched_excerpts: primaryRead ? own.total : null, excerpts: own.shown, condition_excerpts,
     related_excerpts: secondary.shown, related_matched_excerpts: secondary.total, search_news: related?.searchNews === true,
   };
 }
@@ -242,7 +267,8 @@ async function researchCommercial(fetcher: Fetcher, product: IndexedProduct, ind
   page.relationship = commercialRelation(product.url, page.url);
   if (page.relationship === "other_commercial_product_redirect") page.role = "commercial_redirect";
   const pages = [page];
-  const direct = excerpts(page, query);
+  const conditions: Condition[] = [];
+  const direct = excerpts(page, query, page.role === "commercial_page" ? conditions : undefined);
   const substantive = direct.length > 0 || excerpts(page, localQuery(undefined)).length > 0;
   const own = page.role === "commercial_page" ? direct : [];
   const hits = page.role === "commercial_redirect" ? direct : [];
@@ -256,7 +282,7 @@ async function researchCommercial(fetcher: Fetcher, product: IndexedProduct, ind
     pages.push(related);
     hits.push(...excerpts(related, query));
   }
-  return researchResult(pages, own, null, { links, hits, searchNews: !substantive });
+  return researchResult(pages, own, null, conditions, { links, hits, searchNews: !substantive });
 }
 
 /** At most the overview, its index, and one relevant secondary document, even if the official source lists thousands. */
@@ -270,7 +296,8 @@ export async function researchProduct(fetcher: Fetcher, product: IndexedProduct,
     read(fetcher, "index", indexUrl, (final) => final === indexUrl, now),
   ]);
   const pages = [overview, links];
-  const hits = excerpts(overview, query);
+  const conditions: Condition[] = [];
+  const hits = excerpts(overview, query, conditions);
   const best: DetailLinks = new Map();
   for (const page of [links, overview]) collectDetailLinks(page, product.url, owned, query, best);
   const candidates = [...best.values()].filter((candidate) => candidate.score || !query.phrase);
@@ -280,8 +307,8 @@ export async function researchProduct(fetcher: Fetcher, product: IndexedProduct,
   if (detailUrl && (query.phrase || !hits.length)) {
     const detail = await read(fetcher, "detail", detailUrl, substantive, now);
     pages.push(detail);
-    hits.push(...excerpts(detail, query));
+    hits.push(...excerpts(detail, query, conditions));
   }
   const examined = overview.status === "ok" || links.status === "ok";
-  return researchResult(pages, hits, examined ? candidates.length : null);
+  return researchResult(pages, hits, examined ? candidates.length : null, conditions);
 }

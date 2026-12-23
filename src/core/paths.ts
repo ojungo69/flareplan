@@ -20,6 +20,7 @@ export const isSecretsFile = (path: string): boolean =>
 export { containsHomePath, holdsHomePath, resolveConfigPath, showsHomePath } from "./home-path.ts";
 
 export interface StateRoot {
+  readOnly?: boolean;
   repo: string;
   root: string;
   ledger: string;
@@ -80,7 +81,7 @@ async function repositoryDir(repo: string, stateDir?: string): Promise<string> {
   }
 }
 
-export async function resolveStateRoot(opts: { repo: string; stateDir?: string }): Promise<StateRoot> {
+export async function resolveStateRoot(opts: { repo: string; stateDir?: string; readOnly?: boolean }): Promise<StateRoot> {
   const repo = await repositoryDir(opts.repo, opts.stateDir);
   const inRepo = join(repo, ".flareplan");
   // The configured root itself must not be a link: resolving it first would let a planted link pick where we write (spec §14).
@@ -92,7 +93,7 @@ export async function resolveStateRoot(opts: { repo: string; stateDir?: string }
   const pin = currentRepoPin();
   const root = pin ? inRepo : await realpathLoose(configured);
   const homePath = flareplanHome();
-  if (root === inRepo) {
+  if (root === inRepo && !opts.readOnly) {
     // The allowed repo state root is established. Concurrent initializers can now create the user-selected home atomically.
     try {
       await mkdir(homePath, { recursive: true, mode: 0o700 });
@@ -106,11 +107,13 @@ export async function resolveStateRoot(opts: { repo: string; stateDir?: string }
     throw new FlareplanError("E_STATE_ROOT", { path: root, expected: "the repository's .flareplan, or a directory under the FlarePlan home (FLAREPLAN_HOME)" });
   }
   const privateDir = await safePath(home, join("state", sha256Hex(storedPath(repo)).slice(0, 16)));
-  await mkdir(privateDir, { recursive: true, mode: 0o700 });
-  // A pre-existing directory may have looser permissions; snapshots there hold raw account IDs.
-  await chmod(privateDir, 0o700);
+  if (!opts.readOnly) {
+    await mkdir(privateDir, { recursive: true, mode: 0o700 });
+    // A pre-existing directory may have looser permissions. Snapshots there hold raw account IDs.
+    await chmod(privateDir, 0o700);
+  }
   if (pin) await assertPinnedRepo(pin);
-  return { repo, root, ledger: join(root, "ledger"), inputs: join(root, "inputs"), adr: join(root, "adr"), privateDir, home };
+  return { ...(opts.readOnly ? { readOnly: true } : {}), repo, root, ledger: join(root, "ledger"), inputs: join(root, "inputs"), adr: join(root, "adr"), privateDir, home };
 }
 
 /** Joins `rel` under `root` after rejecting escapes; every existing component must be a real directory (or the final file). */

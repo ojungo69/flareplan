@@ -24,6 +24,34 @@ afterEach(() => t.done());
 const read = (rel: string) => readFile(join(t.root.root, rel), "utf8");
 
 describe("start", () => {
+  it("does not turn the generated truncated title into a second independent requirement", async () => {
+    const statement = "Create a custom TCP proxy for a legacy inventory service on our own network through a public hostname with a Worker origin.";
+    const r = await start(t.root, statement, T1);
+    const draft = parseYaml(await read(r.requirementFile));
+    expect(draft.title).toMatch(/…$/);
+    expect(draft.capabilities).not.toContain("custom-tcp-proxy");
+    expect(r.discover.capabilities).toEqual(draft.capabilities);
+    expect(r.discover.candidates.flatMap(c => c.products)).not.toContain("spectrum");
+  });
+
+  it.each([
+    ["Do not store recorded video. Stream live video.", "video-storage"],
+    ["Do not control a browser. Export a page as PDF.", "browser-automation"],
+    ["Do not issue short-lived S3-compatible download links.", "signed-object-download"],
+  ])("keeps refused operations out of a draft for %s", async (query, denied) => {
+    const r = await start(t.root, query, T1);
+    expect(parseYaml(await read(r.requirementFile)).capabilities).not.toContain(denied);
+    expect(r.discover.capabilities).not.toContain(denied);
+  });
+
+  it("keeps a declined browser job out of the generated requirement and alternatives", async () => {
+    const r = await start(t.root, "No browser automation. Take a screenshot.", T1);
+    const draft = parseYaml(await read(r.requirementFile));
+    expect(draft.capabilities).toContain("browser-page-export");
+    expect(draft.capabilities).not.toContain("browser-automation");
+    expect(r.discover.capabilities).toEqual(draft.capabilities);
+  });
+
   it("drafts a requirement from Japanese text with guessed capabilities and asks the user for slot_model", async () => {
     const r = await start(t.root, JA, T1);
     expect(r.created).toBe(true);

@@ -1,0 +1,10 @@
+{
+  "$schema": "https://antigravity.google/schemas/v1/plugin.json",
+  "name": "flareplan",
+  "displayName": "FlarePlan",
+  "logo": "assets/logo.png",
+  "version": "0.10.1",
+  "description": "Find Cloudflare products, compare how they fit a project's requirements and revisit the evidence as services change.",
+  "license": "Apache-2.0",
+  "repository": "https://github.com/ojungo69/flareplan"
+}

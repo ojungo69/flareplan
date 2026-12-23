@@ -1,20 +1,8 @@
 {
   "name": "flareplan",
-  "version": "0.3.0",
-  "description": "Compare Cloudflare service designs against project requirements and revisit them as services change",
-  "keywords": [
-    "cloudflare",
-    "cloudflare-workers",
-    "wrangler",
-    "architecture",
-    "adr",
-    "design-decisions",
-    "static-analysis",
-    "claude-code",
-    "coding-agents",
-    "model-context-protocol",
-    "cli"
-  ],
+  "version": "0.10.1",
+  "private": true,
+  "description": "Choose and combine Cloudflare services for your project and plan, check recent releases and revisit decisions",
   "homepage": "https://github.com/ojungo69/flareplan#readme",
   "bugs": {
     "url": "https://github.com/ojungo69/flareplan/issues"
@@ -30,25 +18,15 @@
     "node": ">=22.18"
   },
   "packageManager": "pnpm@12.28.0",
-  "bin": {
-    "flareplan": "dist/cli.js",
-    "flareplan-mcp": "dist/mcp.js"
-  },
-  "files": [
-    "dist/",
-    "catalog/",
-    "plugin/",
-    ".claude-plugin/",
-    "docs/mcp-clients.md",
-    "NOTICE",
-    "README.ja.md"
-  ],
   "scripts": {
     "dev": "node src/cli.ts",
     "build": "node -e \"fs.rmSync('dist', { recursive: true, force: true })\" && tsc -p tsconfig.build.json",
-    "prepack": "npm run build",
     "typecheck": "tsc -p tsconfig.json",
     "test": "vitest run",
+    "eval:shortlist": "node evals/shortlist/run.ts",
+    "eval:selection": "node evals/selection/score.ts",
+    "eval:discovery": "node evals/selection/discovery.ts",
+    "eval:familiarity": "node evals/selection/familiarity.ts",
     "eval:dev": "vitest run evals/dev",
     "test:pack": "sh scripts/pack-smoke.sh",
     "seed:facts": "node scripts/seed-facts.ts",
@@ -57,20 +35,21 @@
     "docs:rules": "node scripts/rules-doc.ts"
   },
   "dependencies": {
-    "@modelcontextprotocol/server": "2.5.0",
+    "@modelcontextprotocol/server": "2.6.0",
     "jsonc-parser": "3.3.1",
-    "oxc-parser": "0.161.0",
-    "sax": "1.6.1",
+    "marked": "18.4.2",
+    "oxc-parser": "0.163.0",
+    "sax": "1.8.1",
     "smol-toml": "1.9.1",
     "yaml": "2.9.1",
     "zod": "4.6.7"
   },
   "devDependencies": {
-    "@modelcontextprotocol/client": "2.5.0",
-    "@types/node": "26.6.11",
+    "@modelcontextprotocol/client": "2.6.0",
+    "@types/node": "26.6.12",
     "@types/sax": "1.2.7",
-    "typescript": "7.0.2",
-    "vite": "8.4.1",
+    "typescript": "7.1.2",
+    "vite": "8.4.4",
     "vitest": "5.1.2"
   }
 }
