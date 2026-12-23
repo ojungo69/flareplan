@@ -96,12 +96,12 @@ In test sessions with invented projects, with Opus 5.6 and Sonnet 5.6 in Claude 
 | It builds an unattended job so that a failure and a stop both reach a person | 7 of 20 | **18 of 20** |
 
 For the offer, "without" means the same projects and notes, but no day in the text. The building tasks also served to write
-the text. The other tests used questions that were held back. The text became shorter while it was tested. The offer was
-measured with two earlier wordings that hold the same sentences about it, and the jobs with the text above. The
-[evidence page](docs/evidence.md) names the wording behind every number.
+the text. The offer, the check and the set-up ran on questions that were held back. The text became shorter while it was
+tested. The offer was measured with two earlier wordings that hold the same sentences about it, and the jobs with the text
+above. The [evidence page](docs/evidence.md) names the wording behind every number.
 
-With the wording before this one, the check found all 48 recorded reasons that were no longer true. The set-up found all 48
-in old documents without sources. Agents find them without FlarePlan too, once somebody asks. FlarePlan is there because
+In the check, both models found all 24 recorded reasons that were no longer true (with the wording before this one). In the
+set-up, both found all 24 in old documents without sources. Agents find them without FlarePlan too, once somebody asks. FlarePlan is there because
 nobody does.
 
 An ordinary session cost the same with the text. A check took about two minutes and cost about $1.30 with Opus and $0.65 with
@@ -141,5 +141,5 @@ the default branch loses the three tools.
 
 Nothing reads the old records in `.flareplan/` any more. Ask your agent to take over the decisions in them before you
 delete the folder. `~/.cache/flareplan` holds only downloads. `~/.flareplan` holds settings and records for every project on
-this computer, and also decisions if you chose it with `--state-dir`. Delete it only when no project uses the old version any
-more. The [changelog](CHANGELOG.md) has the details.
+this computer, and also decisions if you chose it with `--state-dir`: take those over too. Delete it only when no project uses
+the old version any more. The [changelog](CHANGELOG.md) has the details.

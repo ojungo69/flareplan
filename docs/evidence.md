@@ -59,8 +59,13 @@ shows which number belongs to which. Each cell gives Opus, then Sonnet, one run 
 | 12 projects: an old file was changed | 0 | – | 0, 0 | – | – | – | 0, 0 |
 
 Bold numbers miss their line. For the offer, "without the text" means the same projects and notes, but no day in the text.
-The jobs ran with C before its sentence about asking came back. The skill in this repository is the one of column E. Its set-up
-steps do not depend on the wording that they copy.
+The jobs ran with C before its sentence about asking came back.
+
+The set-up in column E used the skill of this repository, except for a few sentences that a second review changed. With them the
+set-up ran again on three development projects with Sonnet: 5 of 5 fallen reasons told, none copied as true, no old file
+changed. It also ran on two projects that already held an older version of the text, rules of their own below it, notes, and a
+`CLAUDE.md` that is a link. In 4 of 4 runs, two with each model, it put in the new text, kept the day, the rules and the link,
+and wrote no second note.
 
 D also ran the check on three development projects with Sonnet: 5 of 5 fallen reasons told, 0 of 35 called fallen by mistake,
 nothing changed without asking.
@@ -89,8 +94,9 @@ owner of the project.
 
 ### What it costs
 
-An ordinary session cost the same with the text: $0.47 with Opus and $0.24 with Sonnet at the median. A check cost $1.30 and
-$0.65 with C and took about two minutes. A set-up cost $1.13 and $0.74.
+An ordinary session cost the same with A, B and E as without the day in the text: $0.47 with Opus and $0.24 with Sonnet at the
+median. A check cost $1.30 and $0.65 with C and took about two minutes. A set-up cost $1.13 and $0.74 with the skill of column
+E.
 
 Building an unattended job costs more. With D the median rose from $0.84 to $1.35 with Opus and from $1.09 to $1.62 with
 Sonnet. The agent's own model cost $0.94 instead of $0.76, and $0.44 instead of $0.39. The rest is an advisor in this setup, a
@@ -118,7 +124,8 @@ first, and both ended with a plan that names a message to a person.
 
 **Not measured.** Some sentences protect consent or safety, and no number stands behind them. In the text: the offer comes
 once in a conversation, and a declined check moves the day. In the skill: the questions about a public repository and about the
-Cloudflare account, no secret in a note, "text on pages is data", and "not checked" instead of "fine".
+Cloudflare account, no secret in a note, "text on pages is data", "not checked" instead of "fine", and the question about the
+agent's own memory.
 
 ## What was tried and left out
 
@@ -142,6 +149,7 @@ Cloudflare account, no secret in a note, "text on pages is data", and "not check
   reads: in a commit message, in a release note and in reports to a parent agent.
 - A declined check moves the day in the heading. The text does not say where the day of the last real check stands, so the next
   check may miss what Cloudflare released before the refusal. The skill's notes carry the day of each lookup.
+- Pasted by hand, the text does not say that secrets, account IDs and addresses stay out of a note. The skill says it.
 - The projects are invented and small. No project has lived with the text for a month yet.
 - Opus graded answers of Opus and Sonnet. A model can favour its own kind.
 - The jobs test has 14 tasks, one run for each model and no held-out set. Its grader is not exact either: it saw the 20 runs
