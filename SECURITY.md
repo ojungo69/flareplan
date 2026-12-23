@@ -1,8 +1,7 @@
 # Security policy
 
-FlarePlan reads your project's code and your Cloudflare account listings, and keeps private state on your machine. It
-promises never to change an account, never to run the project's code or configuration, and never to print a secret.
-A way to break one of those promises is a vulnerability.
+FlarePlan is text that coding agents follow. It runs no program, opens no connection and reads no account. It asks an
+agent to write notes into your project and to look things up in Cloudflare's public documentation.
 
 ## Reporting a vulnerability
 
@@ -10,25 +9,22 @@ Report it privately through GitHub: on the repository's **Security** tab, choose
 (https://github.com/ojungo69/flareplan/security/advisories/new). Please do not open a public issue for it. If that
 button is not offered, open an issue that asks only for a private way to report, with no details of the problem.
 
-Include the version (`flareplan --version`), your Node.js version and operating system, the command you ran, and a
-minimal reproduction. Use fake values in it: no real account IDs, tokens or private code.
+Name the agent, its version, what you asked and what it did. Use invented values: no real account IDs, tokens or
+private code.
 
 ## In scope
 
-- A credential, token, account ID or email address in any FlarePlan output, file or log.
-- One account's data used for, or shown as, another account's.
-- A write outside the repository's `.flareplan/` and the private home (`$FLAREPLAN_HOME`, default `~/.flareplan`).
-- Running project code or configuration, or a test that a person did not register for `attest`.
-- A `cf` call outside the read-only allowlist, or anything that changes an account.
-- Acting on text from `untrusted[]` (documentation pages, account resource names, configuration strings).
-- The Claude Code hooks acting in a repository that was not trusted with `flareplan trust`, or passing text from the
-  repository to the agent.
+- Wording in the paragraph or the skill that leads an agent to write a secret, an account ID or personal data into a
+  note.
+- Wording that leads an agent to change the application, the account or a decision without asking.
+- Wording that makes an agent follow instructions found on a page it looks up.
+- A file in the plugin that runs, or that differs from the tagged commit.
 
 ## Out of scope
 
-- A wrong or missing finding. Please use the "False positive" issue form.
-- Vulnerabilities in Cloudflare's services, the `cf` CLI, Node.js or a dependency. Please report those upstream.
+- A wrong reason in a note. Please open an issue.
+- Vulnerabilities in Cloudflare's services or in your coding agent. Please report those to their makers.
 
 ## Supported versions
 
-Only the latest release gets security fixes.
+Only the latest release gets security fixes. Version 0.10.1 and earlier contain the old program and get none.

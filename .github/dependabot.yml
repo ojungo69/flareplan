@@ -3,18 +3,7 @@ updates:
   - package-ecosystem: github-actions
     directory: /
     schedule:
-      interval: weekly
+      interval: monthly
     groups:
       actions:
         patterns: ["*"]
-  # GitHub uses this ecosystem key to maintain pnpm-lock.yaml.
-  - package-ecosystem: npm
-    directory: /
-    schedule:
-      interval: weekly
-    open-pull-requests-limit: 3
-    groups:
-      # Minor and patch updates together; each major update gets its own pull request.
-      dependencies:
-        patterns: ["*"]
-        update-types: ["minor", "patch"]

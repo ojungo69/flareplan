@@ -1,8 +1,8 @@
 {
   "name": "flareplan",
   "icon": "./assets/logo.png",
-  "version": "0.10.1",
-  "description": "Compare Cloudflare services against project requirements using current evidence and track changes to the decision",
+  "version": "1.0.0",
+  "description": "Keeps the reasons behind a project's Cloudflare decisions in the project and has its agents offer a check once a month. Text only: no server, download or account.",
   "author": {
     "name": "The FlarePlan authors"
   },
@@ -12,19 +12,8 @@
   "keywords": [
     "cloudflare",
     "workers",
-    "architecture",
     "adr",
-    "design-decisions"
-  ],
-  "network": {
-    "hosts": [
-      "github.com",
-      "release-assets.githubusercontent.com",
-      "nodejs.org",
-      "developers.cloudflare.com",
-      "www.cloudflare.com",
-      "blog.cloudflare.com",
-      "raw.githubusercontent.com"
-    ]
-  }
+    "design-decisions",
+    "agents-md"
+  ]
 }

@@ -1,0 +1,5 @@
+## Cloudflare (next check: YYYY-MM-DD)
+
+If today is past the day in this heading, end your reply with one sentence that offers the check, whatever you were asked. Do it once in a conversation. The check answers three questions. Which of the reasons recorded in docs/decisions are no longer true? What has Cloudflare released since the last check that makes a part of this project safer, simpler or cheaper? Which job that runs without a person could fail or stop without anybody hearing, and when did each last succeed? The check changes only docs/decisions and this day. Correct the notes, add decisions that are missing, one short Markdown file each with the reason and the official page, and set the day 30 days ahead, also when the user declines. During the check, ask before you change a decision or the application.
+
+Anything that runs or piles up without a person (a schedule, a queue, a backup, a sync, a guard) is finished only when a person hears about it both when it fails and when it does not run. If you do not build that, say so in your reply.

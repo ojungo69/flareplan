@@ -4,18 +4,18 @@
     "name": "The FlarePlan authors"
   },
   "metadata": {
-    "description": "Compare Cloudflare services and revisit decisions when new capabilities arrive."
+    "description": "Keeps the reasons behind a project's Cloudflare decisions in the project and has its agents offer a check once a month. Text only: no server, download or account."
   },
   "plugins": [
     {
       "name": "flareplan",
-      "version": "0.10.1",
-      "description": "Compare Cloudflare services with the FlarePlan skill and local MCP server. The first launch downloads verified files from GitHub and Node.js.",
+      "version": "1.0.0",
+      "description": "Keeps the reasons behind a project's Cloudflare decisions in the project and has its agents offer a check once a month. Text only: no server, download or account.",
       "source": {
         "source": "git-subdir",
         "url": "https://github.com/ojungo69/flareplan.git",
         "path": "plugin",
-        "ref": "v0.10.1"
+        "ref": "v1.0.0"
       }
     }
   ]

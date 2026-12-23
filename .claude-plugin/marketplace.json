@@ -1,14 +1,16 @@
 {
   "name": "flareplan",
-  "owner": { "name": "The FlarePlan authors" },
+  "owner": {
+    "name": "The FlarePlan authors"
+  },
   "metadata": {
-    "description": "FlarePlan helps Claude Code compare Cloudflare services and revisit the choice as capabilities and requirements change."
+    "description": "Keeps the reasons behind a project's Cloudflare decisions in the project and has its agents offer a check once a month. Text only: no server, download or account."
   },
   "plugins": [
     {
       "name": "flareplan",
       "source": "./plugin",
-      "description": "Compare Cloudflare services locally. Direct GitHub installs download verified files from GitHub and Node.js on first use. No account required."
+      "description": "Keeps the reasons behind a project's Cloudflare decisions in the project and has its agents offer a check once a month. Text only: no server, download or account."
     }
   ]
 }

@@ -6,19 +6,41 @@ All notable changes to FlarePlan are recorded here. The format follows
 
 ## [Unreleased]
 
+## [1.0.0] - 2026-12-24
+
+FlarePlan starts over as text. See [what was measured](docs/evidence.md).
+
+### Added
+
+- One text for a project's `AGENTS.md`. Once the day in its heading has passed, agents offer a check: which recorded
+  reasons are no longer true, what Cloudflare has released since, and which job could stop unheard. Agents also finish a
+  job that runs without a person only when a failure and a stop both reach a person.
+- A skill that adds the text to a project, writes notes for the decisions the project already holds, and says which
+  reasons no longer hold.
+
+### Removed
+
+- The local server with `flareplan_recommend`, `flareplan_products` and `flareplan_compare`, the command line, the product
+  catalog, the project and account readers, the rules and the hooks. With Cloudflare's own tools, current coding agents
+  choose as well without them. In one test the product cards made the answers worse.
+
+Installed copies of 0.10.1 keep working: its tag and its release files stay. An installation that follows the default
+branch loses the three tools with this version. Nothing reads the records in `.flareplan/` any more. Ask your agent to take
+over the decisions in them before you delete the folder.
+
 ## [0.10.1] - 2026-12-14
 
 ### Fixed
 
 - Preserve Changelog URLs with version dots, uppercase letters and underscores in searches and
   recommendations. Version 0.10.0 reported a partial read and skipped a new Workers AI post.
-  Invalid links still leave the result incomplete. [What we checked](docs/eval/product-coverage.md#changelog-link-formats)
+  Invalid links still leave the result incomplete. [What we checked](https://github.com/ojungo69/flareplan/blob/v0.10.1/docs/eval/product-coverage.md#changelog-link-formats)
 
 ## [0.10.0] - 2026-12-14
 
 ### Added
 
-- Install the FlarePlan skill and local MCP server in [Oh My Pi](docs/mcp-clients.md#add-the-plugin).
+- Install the FlarePlan skill and local MCP server in [Oh My Pi](https://github.com/ojungo69/flareplan/blob/v0.10.1/docs/mcp-clients.md#add-the-plugin).
   The marketplace pins the plugin directory to the release tag. A prepared copy can use a
   project you explicitly select.
 
@@ -41,13 +63,13 @@ All notable changes to FlarePlan are recorded here. The format follows
   For manual public research, the same standalone MCP server is available as
   `flareplan-0.9.0.mjs`. The release's `SHA256SUMS` covers this file.
 - Keep using the CLI, offline checks, project-specific MCP servers and optional hooks from a
-  [source checkout](docs/mcp-clients.md#install-from-a-source-tag). Use Node.js and pnpm to set it up.
+  [source checkout](https://github.com/ojungo69/flareplan/blob/v0.10.1/docs/mcp-clients.md#install-from-a-source-tag). Use Node.js and pnpm to set it up.
 
 ### Removed
 
 - Retire npm distribution, package-manager launchers and Bun support. The release workflow no
   longer requests publishing credentials, stages a package or builds a package archive.
-  Previous GitHub releases are unchanged. See [switch installations](docs/mcp-clients.md#switch-installations)
+  Previous GitHub releases are unchanged. See [switch installations](https://github.com/ojungo69/flareplan/blob/v0.10.1/docs/mcp-clients.md#switch-installations)
   to move an existing plugin to this version.
 
 ## [0.8.0] - 2026-12-14
@@ -99,7 +121,7 @@ All notable changes to FlarePlan are recorded here. The format follows
 
 - Load CLI commands on demand and reuse search terms from identical public inventory fields.
   A changed Blog sitemap is parsed again after each fresh read. Only unchanged content can reuse
-  the parsed data. See the [timings and full-output checks](docs/eval/performance.md).
+  the parsed data. See the [timings and full-output checks](https://github.com/ojungo69/flareplan/blob/v0.10.1/docs/eval/performance.md).
 - The reviewed catalog now has 34 products, 52 capabilities and plan conditions for 33 products.
   A private preview or a provider billing requirement can leave access unverified.
 - Check the required components even when an agent proposes an alternative in a short role phrase.
@@ -132,7 +154,7 @@ All notable changes to FlarePlan are recorded here. The format follows
   The catalog now includes form handling on an existing Pages site.
 - Run `pnpm eval:familiarity` to compare results with and without background about familiar services.
   It also flags new additions outside the target set for separate inspection.
-  The [study](docs/eval/service-selection.md) explains the limits of the regression cases.
+  The [study](https://github.com/ojungo69/flareplan/blob/v0.10.1/docs/eval/service-selection.md) explains the limits of the regression cases.
 
 ### Changed
 
@@ -577,7 +599,8 @@ The first release.
   `unknown` for account listings older than 7 days in every rule
   (`docs/superpowers/specs/2026-12-10-decisions.md`).
 
-[Unreleased]: https://github.com/ojungo69/flareplan/compare/v0.10.1...HEAD
+[Unreleased]: https://github.com/ojungo69/flareplan/compare/v1.0.0...HEAD
+[1.0.0]: https://github.com/ojungo69/flareplan/compare/v0.10.1...v1.0.0
 [0.10.1]: https://github.com/ojungo69/flareplan/compare/v0.10.0...v0.10.1
 [0.10.0]: https://github.com/ojungo69/flareplan/compare/v0.9.0...v0.10.0
 [0.9.0]: https://github.com/ojungo69/flareplan/compare/v0.8.0...v0.9.0

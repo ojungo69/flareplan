@@ -1,10 +1,4 @@
-node_modules/
-dist/
-.flareplan/private/
-coverage/
 .claude/worktrees/
-.impeccable/hook.cache.json
-.impeccable/config.local.json
-__pycache__/
+.flareplan/
 /.local-plugins/
 /.local-plugins-*/

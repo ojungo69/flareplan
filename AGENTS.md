@@ -3,10 +3,10 @@ description: FlarePlan rules for coding agents - honesty rules, gates, boundarie
 ---
 # FlarePlan: rules for coding agents
 
-FlarePlan helps agents choose Cloudflare services against project requirements, record the evidence behind the choice
-and revisit it when services or premises change. It complements Cloudflare's official MCP servers, skills and plugins.
-Its honesty rules are the product: every change must keep them. If `HANDOFF.md` exists at the repository root (it is
-local only), read it first: it says who leads the work and what comes next.
+FlarePlan is text. A paragraph in a project's `AGENTS.md` makes coding agents offer a check of the recorded Cloudflare
+decisions once a month, and finish a job that runs without a person only when a failure and a stop both reach a person. A
+plugin with one skill adds the paragraph and writes the first notes. Nothing runs. Its honesty rules are the product: every change must keep them. If `HANDOFF.md` exists at the repository
+root (it is local only), read it first: it says who leads the work and what comes next.
 
 ## Honesty rules
 
@@ -27,19 +27,13 @@ local only), read it first: it says who leads the work and what comes next.
 
 ## Gates
 
-- Before every commit: `pnpm typecheck && pnpm test && pnpm eval:dev` (the 12 dev cases must pass).
-- After changes under `src/collect/code/` or `src/rules/`, also run `./scripts/clean-corpus.sh` (fail 0 and critical 0
-  on the 12 templates; explain any change in the unknown count).
-- After changes to any file covered by `scripts/mutation.ts` (`src/rules/`, `src/core/`, `src/protocol/`, `src/collect/`,
-  `src/changes/`, `src/discover/`, `src/cost/`, `src/mcp/` or `src/commands/products.ts`), also run `pnpm mutation` (every mutant killed). Update
-  `docs/eval/*.md` and both READMEs when their numbers change.
-- Test first: a fix or a feature comes with a test that fails without it.
+- Before every commit: `node --test`. It needs Node.js 22 or later and no installation.
+- A sentence enters the paragraph or the skill only if a measurement or an observed event supports it. Write it down in
+  `docs/evidence.md`. A sentence that measurements no longer support goes.
+- After a change of wording in the paragraph, measure the wording again before you claim the old numbers for it.
+- Test first: a fix comes with a test that fails without it.
 - Never weaken a test that asserts unknown, incomplete or refused behaviour to make it pass.
-- A rule whose results change bumps its `version`, so cached results of the old version are not reused.
-- `pnpm build` must keep working; `plugin/scripts/flareplan` prefers `src/cli.ts`. After changes to what ships
-  (`package.json`, `plugin/`, `catalog/` or the build), also run `pnpm test:pack`.
-- CI (`.github/workflows/ci.yml`) runs typecheck, the tests, the dev cases, the build and `pnpm test:pack`
-  on Node 22, 24 and 26. It also runs `./scripts/clean-corpus.sh` and `pnpm mutation` on Node 26.
+- CI (`.github/workflows/ci.yml`) runs the same command.
 - Run every command to completion and read its result before you go on; never end a turn while a command still runs.
 
 ## Boundaries
@@ -65,7 +59,6 @@ local only), read it first: it says who leads the work and what comes next.
 - The honesty rules and the boundaries above are not delegated: propose a change to them to the owner, in Japanese,
   and wait for the answer.
 - The lead agent may release a commit that meets the merge criteria below as described in CONTRIBUTING.md.
-  Verify the tagged workflow's server and checksum before attaching them to the GitHub release.
   Changing the repository's visibility needs the owner's explicit OK each time.
 - The design (`docs/superpowers/specs/2026-12-06-flareplan-design.md`) and plan
   (`docs/superpowers/plans/2026-12-06-flareplan.md`) are in Japanese; keep their language when you update them.
@@ -87,8 +80,7 @@ The owner delegated merging to the lead agent ("全部任せる", 2026-12-07), c
 and handed that role to Codex on 2026-12-11.
 The lead agent merges its own pull request into `main` only when all of these hold at its pushed head:
 
-- every gate passes there, including `./scripts/clean-corpus.sh`, `pnpm mutation`, `pnpm build` and
-  `pnpm test:pack`, and CI is green;
+- every gate passes there, and CI is green;
 - an independent review of the whole diff (not by the author alone) is done, every confirmed finding is fixed, and
   none is left open;
 - `gh pr view <n> --json mergeable,mergeStateStatus` shows `MERGEABLE` and `CLEAN`;
@@ -100,14 +92,11 @@ agent to.
 
 ## Map
 
-- `src/cli.ts` and `src/commands/` (CLI commands); `src/mcp.ts` and `src/mcp/` (stdio MCP); `src/collect/` readers (config, code, account,
-  sources); `src/rules/`; `src/protocol/` (start, requirements, proposal, review, packet, attest, next, explain);
-  `src/changes/`, `src/discover/`, `src/cost/`, `src/report/`, `src/hooks/`; `src/core/` (schemas, ledger with
-  revisions, digests, safe paths, redaction, locks).
-- `evals/dev` (the dev cases), `evals/bc` (the B/C comparison driver), `fixtures/` (workers, clean-corpus templates,
-  recorded `cf` runs), `docs/eval/` (evaluation reports).
-- `LICENSE` (Apache-2.0) and `NOTICE` (third-party material and its licenses), `CONTRIBUTING.md`, `SECURITY.md`,
-  `CHANGELOG.md`, `.github/` (CI, Dependabot, issue and pull request templates), `scripts/pack-smoke.sh`
-  (exercises the standalone plugin server and compiled local tools in separate directories).
-- Run from source: `node src/cli.ts <command> --json`. Copy a fixture to a temporary directory before running the CLI
-  on it.
+- `plugin/skills/flareplan/paragraph.en.md` and `paragraph.ja.md` are the product. Both READMEs show them word for word.
+- `plugin/skills/flareplan/SKILL.md` tells an agent how to add the paragraph to a project.
+- `plugin/` also holds the manifests for Claude Code, Codex and Grok Build, Antigravity, and the logo. The marketplaces
+  are in `.claude-plugin/`, `.agents/plugins/` and `.omp-plugin/`.
+- `test/text.test.mjs` checks the texts: one version, the same paragraph everywhere, nothing that runs.
+- `docs/evidence.md` says what was measured and how. `docs/superpowers/` holds the design history in Japanese. Decisions
+  before number 70 describe the program that ended with version 0.10.1 (tag `v0.10.1`).
+- `LICENSE` (Apache-2.0), `NOTICE`, `CONTRIBUTING.md`, `SECURITY.md`, `CHANGELOG.md` and `.github/`.
