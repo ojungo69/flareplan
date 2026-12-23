@@ -53,7 +53,8 @@ async function call(client: Client, name: string, args: Record<string, unknown> 
   const result = await client.callTool({ name: "flareplan_" + name, arguments: args });
   const text = result.content[0];
   if (text?.type !== "text") throw new Error("missing text result");
-  expect(JSON.parse(text.text)).toEqual(result.structuredContent);
+  // Some hosts give the model this block instead of the structured one, so it must not spend room on indentation.
+  expect(text.text).toBe(JSON.stringify(result.structuredContent));
   return { error: result.isError === true, e: Envelope.parse(result.structuredContent) };
 }
 
@@ -132,8 +133,9 @@ describe("local MCP stdio", () => {
     expect(e.untrusted.some(row => row.text === "Orbit is in private beta.")).toBe(true);
     const found = await call(client, "products", { query: "lunar telemetry", updates: true });
     expect(found.error).toBe(false);
-    for (const [envelope, prefix] of [[e, "recent"], [found.e, "updates"]] as const) {
-      expect(envelope.untrusted).toContainEqual({ source: prefix + ".changelog[0].url", text: post, provenance: "documented" });
+    const [advice] = e.results as { emerging: { leads: { url_ref: string }[] } }[];
+    for (const [envelope, source] of [[e, advice!.emerging.leads[0]!.url_ref], [found.e, "updates.changelog[0].url"]] as const) {
+      expect(envelope.untrusted).toContainEqual({ source, text: post, provenance: "documented" });
       expect(JSON.stringify([envelope.results, envelope.actions])).not.toContain(post);
     }
     expect(await readdir(tmp)).not.toContain("state");
@@ -162,6 +164,8 @@ describe("local MCP stdio", () => {
     const { tools } = await client.listTools();
     expect(tools.map((tool) => tool.name).sort()).toEqual(["flareplan_compare", "flareplan_products", "flareplan_recommend"]);
     expect(tools.find((tool) => tool.name === "flareplan_products")?.annotations).toMatchObject({ readOnlyHint: true, openWorldHint: false });
+    // Without it, Claude Code replaces a reply over 50,000 characters with its first 2 KB.
+    for (const tool of tools) expect(tool._meta).toEqual({ "anthropic/maxResultSizeChars": 100_000 });
     const products = await call(client, "products", { query: "r2", limit: 3 });
     expect(products.error).toBe(false);
     expect(products.e.command).toBe("products");

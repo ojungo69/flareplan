@@ -308,6 +308,22 @@ export const MUTATIONS: Mutation[] = [
     replace: "const key = digestText(body.slice(0, 8))",
     killers: ["test/collect/sources/publication-archives.test.ts"],
   },
+  {
+    id: "wording-overrides-named-jobs",
+    what: "a word in the request adds a requirement to the jobs the agent named, so no design covers them all",
+    file: "src/discover/goal.ts",
+    find: "  const capabilities = new Set((named ? roles : parts).flatMap(p => [...p.capabilities]));",
+    replace: "  const capabilities = new Set(parts.flatMap(p => [...p.capabilities]));",
+    killers: ["test/discover/named-jobs.test.ts"],
+  },
+  {
+    id: "one-name-for-two-texts",
+    what: "a location that stands for two different texts gets one short name, so a citation can show the wrong text",
+    file: "src/core/output.ts",
+    find: "    if (!cited.has(entry.source) || places.get(entry.source)!.length > 1) return [entry];",
+    replace: "    if (!cited.has(entry.source)) return [entry];",
+    killers: ["test/core/output.test.ts"],
+  },
 ];
 
 const ROOT = fileURLToPath(new URL("..", import.meta.url));

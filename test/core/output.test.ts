@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 import { describe, expect, it } from "vitest";
-import { buildEnvelope, jsonShowsAsIs, printEnvelope, shownAsIs, VERSION } from "../../src/core/output.ts";
+import { buildEnvelope, jsonShowsAsIs, printEnvelope, shortReferences, shownAsIs, VERSION } from "../../src/core/output.ts";
 import { type Action, Envelope, type ErrorInfo } from "../../src/core/schema/actions.ts";
 
 const action = (actor: Action["actor"], blocking: string[] = []): Action => ({
@@ -203,4 +203,39 @@ it("redacts a value that only its key shows to be a credential", () => {
   const shown = (JSON.parse(printEnvelope(envelope, "json")) as Envelope).actions[0]!.why.params;
   // Control: the same 40 hex digits under another key may be a commit SHA, and stays.
   expect(shown).toEqual({ CLOUDFLARE_API_KEY: "<redacted>", "x-auth-key": "<redacted>", commit: hex });
+});
+
+describe("shortReferences", () => {
+  const cited = (source: string, text: string, provenance: "documented" | "inferred" = "documented") => ({ source, text, provenance });
+  const short = (results: unknown[], untrusted: ReturnType<typeof cited>[]) =>
+    shortReferences(buildEnvelope("x", parts({ results, untrusted })).envelope);
+
+  it("names a text once and points every citation of it there", () => {
+    const { results, untrusted } = short(
+      [{ facts: [{ id: "SF-a", quote_ref: "facts[0].quote", url_ref: "facts[0].url" }, { id: "SF-b", quote_ref: null, url_ref: "facts[1].url" }],
+        checks: [{ condition_refs: ["facts[0].quote", "facts[1].url"] }], matches: [{ field: "url", ref: "facts[1].url" }] }],
+      [cited("facts[0].url", "https://example.com/a"), cited("facts[0].quote", "A limit applies."), cited("facts[1].url", "https://example.com/a")],
+    );
+    expect(untrusted).toEqual([cited("t1", "https://example.com/a"), cited("t2", "A limit applies.")]);
+    expect(results).toEqual([{ facts: [{ id: "SF-a", quote_ref: "t2", url_ref: "t1" }, { id: "SF-b", quote_ref: null, url_ref: "t1" }],
+      checks: [{ condition_refs: ["t2", "t1"] }], matches: [{ field: "url", ref: "t1" }] }]);
+  });
+
+  it("keeps the location of a text that no result cites", () => {
+    const { results, untrusted } = short([{ ref: "updates.blog[0]" }], [cited("updates.blog[0].title", "News"), cited("config wrangler.jsonc#main", "src")]);
+    expect(untrusted.map(u => u.source)).toEqual(["updates.blog[0].title", "config wrangler.jsonc#main"]);
+    expect(results).toEqual([{ ref: "updates.blog[0]" }]);
+  });
+
+  it("keeps equal texts apart when one is documented and the other inferred", () => {
+    const { results, untrusted } = short([{ quote_ref: "a", condition_ref: "b" }], [cited("a", "Beta"), cited("b", "Beta", "inferred")]);
+    expect(untrusted).toEqual([cited("t1", "Beta"), cited("t2", "Beta", "inferred")]);
+    expect(results).toEqual([{ quote_ref: "t1", condition_ref: "t2" }]);
+  });
+
+  it("leaves a name that stands for two texts, and other fields that repeat a name", () => {
+    const { results, untrusted } = short([{ quote_ref: "a", url_ref: "b", subject: "b" }], [cited("a", "one"), cited("a", "two"), cited("b", "three")]);
+    expect(untrusted).toEqual([cited("a", "one"), cited("a", "two"), cited("t1", "three")]);
+    expect(results).toEqual([{ quote_ref: "a", url_ref: "t1", subject: "b" }]);
+  });
 });

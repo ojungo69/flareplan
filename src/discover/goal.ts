@@ -1,5 +1,6 @@
 import { localQuery } from "./product-search.ts";
-import { englishKeyword, guessCapabilities, loadLexicon } from "./lexicon.ts";
+import { dependencies } from "./dependencies.ts";
+import { englishKeyword, guessCapabilities, isCapabilityId, loadLexicon } from "./lexicon.ts";
 import { escapeRe } from "../core/redact.ts";
 import { imageFlow, imageLimits, maskImageExclusions, requestsImageWork } from "./image-flow.ts";
 import {
@@ -590,12 +591,18 @@ export function splitGoal(query: string, phrases: string[], ga?: boolean, curren
     external: parts.some(p => p.external),
     overlaps: parts.some(p => p.overlaps),
   };
-  const capabilities = new Set(parts.flatMap(p => [...p.capabilities]));
+  // An agent that names a job by its capability has read the request. What the wording also suggests is then a question
+  // for that agent. Counted as a need, "SQL queries over a year of logs" would demand a relational database as well, and
+  // searched for, "billing reads the events" would bring in the billing docs.
+  const named = phrases.some(isCapabilityId);
+  const capabilities = new Set((named ? roles : parts).flatMap(p => [...p.capabilities]));
+  const implied = new Set(dependencies(capabilities).map(d => d.capability));
+  const unconfirmed = named ? goal.capabilities.difference(capabilities.union(implied)) : new Set<string>();
   const writes = new Set(parts.flatMap(p => [...p.writes]));
   const comparison = new Set(parts.flatMap(p => [...p.comparison]));
   const excludeImages = (omit: Set<string>) => new Set([...omit, "images", "product:images"]);
   return {
-    terms: { ...goal, ...shared, capabilities, comparison, writes, omit: images.prohibited ? excludeImages(limits.combined) : limits.combined, imageFlow: images.combined },
+    terms: { ...goal, ...shared, named, capabilities, unconfirmed, comparison, writes, omit: images.prohibited ? excludeImages(limits.combined) : limits.combined, imageFlow: images.combined },
     roles: roles.map(role => {
       const flow = images.role(role.imageFlow);
       const omit = limits.role(role.shell);

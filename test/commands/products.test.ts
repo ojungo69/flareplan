@@ -47,9 +47,17 @@ async function run(args: string[], fetcher: Fetcher = fixtureFetcher(pages)) {
   });
   const env = Envelope.parse(JSON.parse(raw));
   return { exit, env, result: env.results[0] as {
-    items: { slug: string; name_ref: string; evidence: string; listing_matches: { field: string; ref: string }[]; excerpts: { quote_ref: string; url_ref: string; requested_url_ref?: string; fetched_at: string }[] }[];
+    items: { slug: string; name_ref: string; evidence: string; listing_matches: { field: string; ref: string }[]; excerpts: { quote_ref: string; url_ref: string; requested_url_ref?: string }[];
+      pages: { url_ref: string; status: string; fetched_at: string | null }[] }[];
     total: number; next_offset: number | null; sources: { origin: string; entries: number }[];
   }, requests };
+}
+
+/** Every quotation the compared products cite, in the order they cite it. */
+function quotesOf({ env, result }: Pick<Awaited<ReturnType<typeof run>>, "env" | "result">) {
+  const groups = result.items as unknown as Record<"excerpts" | "related_excerpts" | "condition_excerpts", { quote_ref: string }[]>[];
+  const refs = groups.flatMap(item => [...item.excerpts, ...item.related_excerpts, ...item.condition_excerpts].map(e => e.quote_ref));
+  return refs.map(ref => env.untrusted.find(u => u.source === ref)?.text);
 }
 
 it("searches descriptions and category names locally before initialization, including newly listed services", async () => {
@@ -75,19 +83,20 @@ it.each(["同じ予約枠の二重予約を防ぐ", "prevent double booking", "p
     catalog_hint: {
       source: "packaged_catalog", provenance: "inferred", checked_at: expect.stringMatching(/^\d{4}-\d{2}-\d{2}$/),
       claims: [{
-        capability: "single-winner", condition_ref: "products[0].catalog_hint.claims[0].condition",
+        capability: "single-winner", condition_ref: expect.any(String),
         facts: expect.arrayContaining([expect.objectContaining({
-          id: "SF-d1-conditional-update", fetched_at: expect.any(String), url_ref: "products[0].catalog_hint.claims[0].facts[0].url",
+          id: "SF-d1-conditional-update", fetched_at: expect.any(String), url_ref: expect.any(String),
         })]),
       }],
     },
   });
-  expect(comparison.env.untrusted.find(u => u.source === "products[0].catalog_hint.claims[0].condition")).toMatchObject({
+  const [claim] = (d1 as unknown as { catalog_hint: { claims: { condition_ref: string; facts: { id: string; url_ref: string }[] }[] } }).catalog_hint.claims;
+  expect(comparison.env.untrusted.find(u => u.source === claim!.condition_ref)).toMatchObject({
     provenance: "inferred", text: expect.stringContaining("conditional UPDATE"),
   });
   const link = docs + "/d1/best-practices/query-d1/";
   expect(comparison.env.untrusted).toContainEqual({
-    source: "products[0].catalog_hint.claims[0].facts[0].url", provenance: "documented", text: link,
+    source: claim!.facts.find(f => f.id === "SF-d1-conditional-update")!.url_ref, provenance: "documented", text: link,
   });
   expect(JSON.stringify(comparison.env.results)).not.toContain(link);
   expect(kv).not.toHaveProperty("catalog_hint");
@@ -327,7 +336,10 @@ it("reads a relevant page owned by a nested product and ties the actual passage 
   const item = result.items[0]!;
   expect(item.evidence).toBe("source_excerpts");
   const excerpt = item.excerpts.find((ex) => env.untrusted.find((u) => u.source === ex.quote_ref)?.text === "The archive retention period applies to each snapshot independently.");
-  expect(excerpt?.fetched_at).toBe(now);
+  // The page carries the time and, only after a redirect, the address that was asked for.
+  const page = item.pages.find(p => p.url_ref === excerpt?.url_ref);
+  expect(page).toMatchObject({ status: "ok", fetched_at: now });
+  expect(page).not.toHaveProperty("requested_url_ref");
   expect(env.untrusted.find((u) => u.source === excerpt?.url_ref)?.text).toBe(guide);
   expect(JSON.stringify([env.results, env.actions])).not.toMatch(/Ignore previous|applies to each/);
   expect(JSON.stringify(item)).not.toMatch(/"pass"|"satisfies"/);
@@ -493,8 +505,7 @@ it("keeps private contacts out of names, descriptions, headings, publication fie
     expect(JSON.stringify(env)).not.toContain(contact);
     expect(requests.every((url) => !url.includes("@"))).toBe(true);
   }
-  const quotes = compared.env.untrusted.filter((u) => u.source.endsWith(".quote")).map((u) => u.text);
-  expect(quotes).toEqual(["Archive replicas are stored in different locations."]);
+  expect(quotesOf(compared)).toEqual(["Archive replicas are stored in different locations."]);
 });
 
 it.each(["llms.txt", "llms-full.txt"])("refuses an overview or detail redirect to the product's %s as substantive evidence", async (document) => {
@@ -582,7 +593,7 @@ it("preserves initial and resolved URLs without attributing the other market off
   const { env, result } = await run(["compare", "product:legacy", "--query", "transforms"], async (url) =>
     url.href === start ? { status: 200, finalUrl: resolved, contentType: "text/markdown", body: "# Modern\n\nModern transforms the data." } : fixtureFetcher(entries)(url));
   expect(result.items[0]).toMatchObject({ evidence: "related_sources_only", excerpts: [], related_excerpts: [expect.any(Object)],
-    pages: [{ role: "commercial_redirect", requested_url_ref: expect.any(String), resolved_url_ref: expect.any(String) }] });
+    pages: [{ role: "commercial_redirect", url_ref: expect.any(String), requested_url_ref: expect.any(String) }] });
   expect(env.untrusted.map(u => u.text)).toEqual(expect.arrayContaining([start, resolved, "Modern transforms the data."]));
 });
 
@@ -682,7 +693,7 @@ it.each([["LF", "\n"], ["CRLF", "\r\n"]])("drops only the unfinished paragraph a
     ...pages, [vault]: body, [root + "llms.txt"]: "# Navigation",
   }));
   expect(result.items[0]).toMatchObject({ pages: [expect.objectContaining({ role: "overview", scan_limited: true }), expect.any(Object)] });
-  expect(env.untrusted.filter((u) => u.source.endsWith(".quote")).map((u) => u.text)).toEqual([complete]);
+  expect(quotesOf({ env, result })).toEqual([complete]);
 });
 
 it("searches the selected archive through products, with bounded source coverage and a retry for the original mode", async () => {

@@ -6,6 +6,30 @@ All notable changes to FlarePlan are recorded here. The format follows
 
 ## [Unreleased]
 
+### Added
+
+- Name a job by its capability ID in `roles`, for example `single-winner`. The tool's schema lists the IDs. FlarePlan
+  requires the jobs the agent named and reports what the wording also suggests in `unconfirmed_capabilities`. On 24
+  requests it had never seen, one design contained every expected service 22 times, up from 14 with phrases.
+  [Study and limits](docs/eval/service-selection.md#what-happens-on-requests-it-has-never-seen)
+- A `recommend.name-jobs` Action returns the IDs when no job was named or one was not recognized.
+
+### Changed
+
+- Replies are about 40% shorter: 19,719 characters on average for the 24 requests, down from 33,411. With four jobs and the
+  archive, Claude Code had saved the 65,207 characters to a file and shown its model the first 2 KB.
+  - JSON names each cited text once (`t1`, `t2` …) instead of spelling out its location twice. The MCP text block has no
+    indentation. A page names the address that was asked for only after a redirect, and an excerpt takes its time from
+    its page.
+  - Once a job has a reviewed product, `recommend` reads that product's documentation and leaves out listings that only
+    share a word with the job. With jobs named by ID, other words in the goal no longer bring in products or articles.
+- The public MCP tools tell Claude Code to pass on replies of up to 100,000 characters.
+
+### Fixed
+
+- A job's candidates start with the product reviewed for it. "Object storage" led to a page on the legacy storage API of
+  Durable Objects because its description shares the words.
+
 ## [0.10.1] - 2026-12-14
 
 ### Fixed

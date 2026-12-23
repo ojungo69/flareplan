@@ -32,20 +32,21 @@ function supportedCandidate(terms: ReturnType<typeof goalQuery>, url: string) {
   return coverage && primaryCapabilities(terms.capabilities).every(cap => coverage.some(c => c.capability === cap));
 }
 
-function rankRole(terms: ReturnType<typeof goalQuery>, directory: ProductIndex) {
+function rankRole(terms: ReturnType<typeof goalQuery>, directory: ProductIndex, added: Set<string>) {
   if (!terms.phrase) return [];
-  // Several matching terms in a new official listing can outweigh a familiar vocabulary hint.
+  // Several matching terms in a new official listing can outweigh a product reviewed for the job. In a listing that
+  // was there at the review, the same words are a coincidence: Durable Objects describes itself with "object storage".
   return searchProducts(directory.products, terms)
     .filter(p => !terms.omit.has(p.slug))
     .map(p => ({ id: p.slug, matched: supportedCandidate(terms, p.url),
       direct: Math.max(1, ...p.listings.map(l => relevance(l.name + " " + l.description, terms))) }))
-    .toSorted((a, b) => b.direct - a.direct);
+    .toSorted((a, b) => Number(!added.has(a.id) && !a.matched) - Number(!added.has(b.id) && !b.matched) || b.direct - a.direct);
 }
 
 /** Search each need independently, before applying any combined-query limits. Input text stays local. */
 export function roleSearches(roles: ReturnType<typeof goalQuery>[], directory: ProductIndex, current: string[], added: Set<string>, complete: boolean) {
   return roles.map((terms, index) => {
-    const ranked = rankRole(terms, directory);
+    const ranked = rankRole(terms, directory, added);
     const top = ranked.slice(0, 3);
     const mapped = ranked.find(p => p.matched);
     if (mapped && !top.includes(mapped)) top[2] = mapped;
@@ -77,6 +78,10 @@ export function supportsRole(products: Products, id: string, capability: string)
   return products.find(p => p.slug === id)?.claims.some(c =>
     c.capability === capability && c.kind === "capability" && c.basis !== "unverified");
 }
+
+/** Jobs without a candidate reviewed for any capability they need. */
+export const openJobs = (roles: RoleSearches, products: Products) => roles.filter(({ candidates, terms }) =>
+  !candidates.some(id => [...terms.capabilities].some(cap => supportsRole(products, id, cap))));
 
 export function roleEvidence(roles: RoleSearches, products: Products, researched: string[], omit: Set<string>) {
   return roles.map(({ terms, ...row }) => {

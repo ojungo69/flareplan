@@ -27,13 +27,18 @@ With the public plugin, use requirements, product IDs and plan names the user su
 already confirmed in authorized project context. Omit private identifiers, file contents and credentials.
 For CLI use, the equivalent is `flareplan recommend --query "<goal>" --archive --json`.
 
-For complex tasks, keep the original `query` and ALSO supply `roles` with up to four short, product-neutral
-English phrases. Separate responsibilities such as "private object storage" and "image transformation".
-Never turn a rejected approach into a role or add optional jobs as requirements. In the CLI, use
-`--roles "private object storage,image transformation"`. The tool searches each job separately. Read
+Keep the original `query` and ALSO name each required job in `roles`, up to four. You understand the request. The tool
+only matches its wording, and everyday wording often matches nothing. Use a capability ID from the tool's schema when
+one fits: "send the receipt after checkout" is `transactional-email`. Describe any other job in a short,
+product-neutral English phrase. Never turn a rejected approach into a role or add optional jobs as requirements.
+In the CLI, use `--roles "object-storage,image-transformation"`. When you named no job or one was not recognized,
+the `recommend.name-jobs` Action lists the IDs. Call again with the right ones before you compare designs.
+`unconfirmed_capabilities` holds what the wording suggests beyond the jobs you named. Add a role only if the request
+needs it. The tool searches each job separately. Read
 `role_searches` by zero-based input index. Distinguish listing candidates, products with a cited capability
 (`supported_by`), necessary dependencies (`required_products`) and the document lookup (`researched`).
-A lookup can return no usable passage. Use any relevant unclassified leads for follow-up.
+A lookup can return no usable passage. Once a job has a reviewed product, its other candidates are listed but not
+read. Pass a promising one to `flareplan_compare`. Use any relevant unclassified leads for follow-up.
 
 Keep a proposed solution separate from a required job. If the user asks whether moving a lookup to SQL
 would help, compare the existing lookup with that change. Inspect `comparison_only_capabilities` when

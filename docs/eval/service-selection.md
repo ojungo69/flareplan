@@ -1,7 +1,15 @@
 # Service selection study
 
+On 24 requests that nobody had tuned for, one design contained every expected service **4 times** when FlarePlan
+read the request alone, **14 times** when an agent described the jobs in its own words, and **22 times** when the
+agent named them by capability ID. [What happens on requests it has never seen?](#what-happens-on-requests-it-has-never-seen)
+
+FlarePlan changed what a small model recommended. It did not change what a larger one recommended, and it doubled the
+cost there. [Does it change what an agent picks?](#does-it-change-what-an-agent-picks)
+
 On December 13 the first option contained all expected product IDs on **31 of 32 known requests**,
-with and without role phrases. We used these cases during development. A hit does not establish whether
+with and without role phrases. We used these cases during development, and the new requests show how little that says
+about anyone else's. A hit does not establish whether
 the customer's plan covers the design or the integration works. The [paired agent study](#what-did-an-agent-choose)
 below is a separate experiment with earlier releases.
 
@@ -11,6 +19,64 @@ wording and 11 when an agent also supplied the jobs. These counts measure candid
 establish whether a deployment is safe, affordable or the best design. The
 [regression check](#does-familiar-background-change-the-result) also varies what the prompt says
 about familiar products. We retain the earlier studies below.
+
+## What happens on requests it has never seen?
+
+On December 23 an agent that knew neither the implementation nor the capability IDs wrote
+[24 requests](../../evals/selection/everyday.json) in everyday words, with the services that would answer them. We froze
+the file, scored version 0.10.1 and only then changed the code. Two more agents, both Claude Sonnet, read the requests
+without the answers and filled in `roles`. One had the tool's definition from 0.10.1, which asks for short phrases. The
+other had the new definition, which lists the capability IDs.
+
+| Input | All targets in first five | In one design | In the first design | No design at all |
+| --- | ---: | ---: | ---: | ---: |
+| 0.10.1, request alone | 15/24 | 4/24 | 4/24 | 14/24 |
+| 0.10.1, jobs described in the agent's words | 20/24 | 14/24 | 13/24 | 4/24 |
+| New version, the same descriptions | 20/24 | 14/24 | 13/24 | 4/24 |
+| New version, jobs named by capability ID | 23/24 | 22/24 | 21/24 | 1/24 |
+
+The agent used an ID for 36 of its 38 jobs. The tool understands wording no better than before, as the third row
+shows. The gain comes from asking the reader. An agent described one job as "sign-in restricted to company Google
+accounts", which matched nothing. The other named the same job `identity-aware-access`.
+
+One of the two misses showed a fault. The request spoke of SQL questions over old readings. The agent had named the
+right three jobs, and FlarePlan still added a relational database to the requirements because it saw the word SQL. No
+design could then cover everything. It now reports such a guess in `unconfirmed_capabilities` and does not require it.
+That brings the count to 23, on a request we had read by then. The last miss is a game server with a UDP protocol: the
+catalog has reviewed Spectrum for TCP only.
+
+These counts measure which services appear together in a design. One agent wrote the questions, one filled in each set of
+roles, and each ran once. They say nothing about plans or limits. Now that the requests are public, later runs are
+regression checks. [Files and commands](../../evals/selection/README.md#everyday-requests)
+
+## Does it change what an agent picks?
+
+We put the same 24 requests to Claude Code, each in a fresh session, and asked only which Cloudflare services to use and
+what to add. The question did not mention new products or research. Every session could search the web. Some also had
+FlarePlan's skill and MCP server, and the agent decided whether to call it.
+
+| Agent | Every needed service | The 9 requests that need a recent one | Mentions the beta where one is needed | Cost of 24 requests |
+| --- | ---: | ---: | ---: | ---: |
+| Claude Haiku 5.5 alone, 3 runs | 65/72 | 20/27 | 2/9 | $0.14 |
+| with FlarePlan 0.10.1, 3 runs | 68/72 | 23/27 | 4/9 | $0.05 |
+| with the new version, 3 runs | 71/72 | 26/27 | 7/9 | $0.03 |
+| Claude Sonnet 5.6 alone, 1 run | 24/24 | 9/9 | 3/3 | $0.54 |
+| with the new version, 1 run | 24/24 | 9/9 | 3/3 | $1.09 |
+
+Alone, the small model answered a feature rollout with KV, an event replay with Queues and a repository per customer with
+nothing at all. It rarely searched. With FlarePlan it found Flagship, K2 and Artifacts, and cost less because it no
+longer searched. Its one miss with the new version came from naming the wrong job.
+
+**The larger model found every service without FlarePlan.** It searched the web in half of the sessions and knew the
+rest. FlarePlan's reply and skill then only added to the bill. An earlier build of this change cost $1.69 for the same 24
+requests, before we stopped reading up on products that merely share a word with the request.
+
+All seven misses of the small model alone come from the same three requests, so do not read 65 against 71 as a general
+error rate. The two versions
+of FlarePlan are closer than the table suggests: in two of the four misses with 0.10.1 the agent never called it. Nobody
+checked the prose of the answers, and we tested one vendor's models on synthetic requests. The
+[recorded answers](../../evals/selection/everyday-answers.json) hold the products, tools and cost of every session, and
+`pnpm eval:answers` recomputes the table.
 
 ## What did an agent choose?
 

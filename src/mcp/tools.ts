@@ -44,6 +44,10 @@ function schemaOf(schema: z.ZodObject): Tool["inputSchema"] {
   return { ...json, type: "object" } as Tool["inputSchema"];
 }
 
+// Claude Code hands its model only the first 2 KB of a longer reply. The public tools bound what they return, so let a
+// full reply through: four jobs with every quotation at its longest take a little over half of this.
+const REPLY_LIMIT = { "anthropic/maxResultSizeChars": 100_000 };
+
 interface Registered {
   definition: Tool;
   run: (args: unknown, signal: AbortSignal) => Promise<CallToolResult>;
@@ -65,7 +69,8 @@ export function createServer(options: McpOptions) {
   ) {
     const id = "flareplan_" + name;
     tools.set(id, {
-      definition: { name: id, description, inputSchema: schemaOf(input), outputSchema, annotations: { readOnlyHint: readOnly, openWorldHint: network } },
+      definition: { name: id, description, inputSchema: schemaOf(input), outputSchema, annotations: { readOnlyHint: readOnly, openWorldHint: network },
+        ...(readOnly ? { _meta: REPLY_LIMIT } : {}) },
       async run(args, signal) {
         const parsed = input.safeParse(args);
         if (!parsed.success || !mayShare(parsed.data)) return failure(name, new FlareplanError("E_VALIDATION", {

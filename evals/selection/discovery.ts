@@ -57,8 +57,21 @@ export function loadStudy(transfer: boolean, withRoles: boolean) {
   return { cases, roles };
 }
 
+/** Requests in everyday wording. An agent read each one and gave its jobs in its own words, or named them by capability ID. */
+export function loadEveryday(jobs?: "described" | "named") {
+  const read = (file: string) => JSON.parse(readFileSync(new URL(file, import.meta.url), "utf8"));
+  const cases = z.array(sample).length(24).parse(read("everyday.json"));
+  const jobLists = z.record(word, z.array(word).min(1).max(4));
+  const roles = jobs ? z.object({ described: jobLists, named: jobLists }).parse(read("everyday-roles.json"))[jobs] : null;
+  if (roles) assert.deepEqual(new Set(Object.keys(roles)), new Set(cases.map(c => c.id)));
+  return { cases, roles };
+}
+
 if (fileURLToPath(import.meta.url) === process.argv[1]) {
-  const { cases, roles } = loadStudy(process.argv.includes("--transfer"), process.argv.includes("--roles"));
+  const asked = (flag: string) => process.argv.includes("--" + flag);
+  const { cases, roles } = asked("everyday")
+    ? loadEveryday(asked("named") ? "named" : asked("described") ? "described" : undefined)
+    : loadStudy(asked("transfer"), asked("roles"));
   const results = await Promise.all(cases.map(row => examine(row, roles?.[row.id])));
   const counts = (rows: typeof results) => ({
     total: rows.length, listing: rows.filter(r => r.listing).length, design: rows.filter(r => r.design).length,

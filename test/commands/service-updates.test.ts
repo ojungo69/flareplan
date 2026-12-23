@@ -81,7 +81,8 @@ it("reviews saved choices, deferred alternatives and new approaches beyond the n
       { source: "wrangler", matched: 0 },
     ],
   } });
-  expect(env.untrusted).toContainEqual(expect.objectContaining({ source: "decision_updates.changelog[0].title", text: "New prices and limits" }));
+  const priced = env.untrusted.find(u => u.text === "New prices and limits");
+  expect(result).toMatchObject({ decision_updates: { sources: [{ items: [{ title_ref: priced?.source }, {}] }, {}, {}] } });
   expect(JSON.stringify(result)).not.toContain("New prices and limits");
   expect(env.actions).toContainEqual(expect.objectContaining({ kind: "review_decision", why: expect.objectContaining({ template: "changes.review-update" }) }));
   expect(JSON.stringify(env.actions)).not.toContain("New prices and limits");
@@ -105,7 +106,8 @@ it("paginates decision matches separately, respects search terms and excludes in
   expect(rest.result).toMatchObject({ decision_updates: { sources: [{ matched: 0 }, {
     source: "blog", next_offset: null, items: [{ decision: decision.id, decision_status: "proposed", selected: ["d1"] }],
   }, { matched: 0 }] } });
-  expect(rest.env.untrusted.some(u => u.source === "decision_updates.blog[0].title" && u.text.endsWith("mode 5"))).toBe(true);
+  const last = rest.env.untrusted.find(u => u.text.endsWith("mode 5") && !u.source.startsWith("updates."));
+  expect(rest.result).toMatchObject({ decision_updates: { sources: [{}, { items: [{ title_ref: last?.source }] }, {}] } });
   expect(rest.requests.join(" ")).not.toContain("mode");
 });
 
@@ -195,7 +197,8 @@ it("finds a saved product after four other names and cites the link that trigger
     { matched: 1, items: [{ selected: ["d1"], product_links: [expect.objectContaining({ product: "d1" })] }] },
     { matched: 1, items: [{ selected: ["d1"] }] }, { matched: 1, items: [{ selected: ["d1"] }] },
   ] } });
-  expect(env.untrusted.some(u => u.source.startsWith("decision_updates.changelog") && u.text === "https://developers.cloudflare.com/d1/")).toBe(true);
+  const page = env.untrusted.find(u => u.text === "https://developers.cloudflare.com/d1/" && !u.source.startsWith("updates."));
+  expect(result).toMatchObject({ decision_updates: { sources: [{ items: [{ product_links: [{ url_ref: page?.source }] }] }, {}, {}] } });
 });
 
 it("recognizes specific requirement phrases even alongside broad terms from the same capability", async () => {
@@ -330,9 +333,9 @@ it("links a matching uncatalogued product to its actual documentation path and t
   const { env, result } = await run("discover", ["--grep", "vault"], listing);
   expect(result).toMatchObject({
     selection_scope: { catalog_products: loadCatalog().products.length, directory_entries: 2 },
-    directory_matches: { total: 1, items: [{ directory_index: 0, docs_ref: "directory.matches[0].url" }] },
+    directory_matches: { total: 1, items: [{ directory_index: 0, docs_ref: "t1" }] },
   });
-  expect(env.untrusted).toContainEqual({ source: "directory.matches[0].url", provenance: "documented", text: "https://developers.cloudflare.com/storage/sample-vault/" });
+  expect(env.untrusted).toContainEqual({ source: "t1", provenance: "documented", text: "https://developers.cloudflare.com/storage/sample-vault/" });
   expect(JSON.stringify(result.candidates)).not.toContain("sample-vault");
 });
 

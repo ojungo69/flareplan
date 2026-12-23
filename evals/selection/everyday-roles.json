@@ -1,0 +1,174 @@
+{
+  "described": {
+    "n01": [
+      "strongly consistent seat holds without double booking",
+      "live seat status updates to all connected viewers"
+    ],
+    "n02": [
+      "virtual waiting room for traffic spikes on an existing website"
+    ],
+    "n03": [
+      "private access to an on-premises web app without open inbound ports",
+      "sign-in restricted to company Google accounts"
+    ],
+    "n04": [
+      "filtered listing of stored inquiries by date and region"
+    ],
+    "n05": [
+      "on-demand image resizing and format conversion for delivery"
+    ],
+    "n06": [
+      "video upload and transcoding with adaptive streaming playback",
+      "members-only video access control"
+    ],
+    "n07": [
+      "percentage rollout with instant rollback without redeploying"
+    ],
+    "n08": [
+      "managed retrieval-augmented answers over changing PDF documents",
+      "automatic long-term conversation memory per user"
+    ],
+    "n09": [
+      "live public web search to ground AI answers"
+    ],
+    "n10": [
+      "versioned per-user code repositories with git clone access",
+      "isolated disposable Linux environment for running untrusted code"
+    ],
+    "n11": [
+      "automatic retries and retention of failed queue messages"
+    ],
+    "n12": [
+      "render HTML pages to PDF",
+      "send transactional email with attachments from own domain"
+    ],
+    "n13": [
+      "durable replayable event log with independent consumers"
+    ],
+    "n14": [
+      "ingest high-volume sensor readings into object storage",
+      "serverless ad hoc SQL over long-term raw data"
+    ],
+    "n15": [
+      "serverless SQL queries over existing Iceberg tables"
+    ],
+    "n16": [
+      "managed table catalog for schema evolution and concurrent writes over object storage"
+    ],
+    "n17": [
+      "run untrusted customer JavaScript in isolated sandboxes loaded at runtime"
+    ],
+    "n18": [
+      "cost-efficient public audio file delivery from object storage"
+    ],
+    "n19": [
+      "DDoS protection and origin IP hiding for a custom UDP service"
+    ],
+    "n20": [
+      "automatic failover between two server pools based on health checks"
+    ],
+    "n21": [
+      "durable long-running case workflow with waits for external events",
+      "private storage for uploaded identity documents"
+    ],
+    "n22": [
+      "globally cached read-heavy configuration data with infrequent updates"
+    ],
+    "n23": [
+      "text embedding generation without an external AI provider",
+      "vector similarity search with metadata filtering"
+    ],
+    "n24": [
+      "bot protection for sign-up form without visual puzzles",
+      "send transactional confirmation email"
+    ]
+  },
+  "named": {
+    "n01": [
+      "single-winner",
+      "push live updates to all connected viewers"
+    ],
+    "n02": [
+      "visitor-admission"
+    ],
+    "n03": [
+      "public-http-tunnel",
+      "identity-aware-access"
+    ],
+    "n04": [
+      "sql-relational"
+    ],
+    "n05": [
+      "image-transformation"
+    ],
+    "n06": [
+      "video-streaming",
+      "video-storage"
+    ],
+    "n07": [
+      "feature-rollout"
+    ],
+    "n08": [
+      "managed-retrieval",
+      "agent-memory",
+      "ai-inference"
+    ],
+    "n09": [
+      "public-web-search"
+    ],
+    "n10": [
+      "git-compatible-repositories",
+      "isolated-linux-commands"
+    ],
+    "n11": [
+      "at-least-once-delivery",
+      "dead-letter"
+    ],
+    "n12": [
+      "browser-page-export",
+      "transactional-email",
+      "scheduled-execution"
+    ],
+    "n13": [
+      "durable-event-replay"
+    ],
+    "n14": [
+      "streaming-ingestion",
+      "object-storage",
+      "iceberg-analytics"
+    ],
+    "n15": [
+      "iceberg-analytics"
+    ],
+    "n16": [
+      "iceberg-catalog"
+    ],
+    "n17": [
+      "runtime-worker-loading"
+    ],
+    "n18": [
+      "object-storage"
+    ],
+    "n19": [
+      "DDoS protection and proxy for a custom UDP protocol that hides the origin IP"
+    ],
+    "n20": [
+      "origin-failover"
+    ],
+    "n21": [
+      "durable-multistep-execution",
+      "object-storage"
+    ],
+    "n22": [
+      "key-value"
+    ],
+    "n23": [
+      "vector-similarity-search",
+      "ai-inference"
+    ],
+    "n24": [
+      "form-bot-check",
+      "transactional-email"
+    ]
+  }
+}

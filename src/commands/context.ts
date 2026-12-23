@@ -4,7 +4,7 @@ import { relative, resolve, sep } from "node:path";
 import { parseArgs } from "node:util";
 import { didYouMean, FlareplanError } from "../core/errors.ts";
 import type { ExecFn, Fetcher } from "../core/io.ts";
-import { buildEnvelope, type EnvelopeParts, printEnvelope } from "../core/output.ts";
+import { buildEnvelope, type EnvelopeParts, printEnvelope, shortReferences } from "../core/output.ts";
 import { resolveStateRoot, showsHomePath, type StateRoot } from "../core/paths.ts";
 import { redactField, redactOutput } from "../core/redact.ts";
 import type { Action, Envelope, ErrorInfo } from "../core/schema/actions.ts";
@@ -186,6 +186,7 @@ export async function runCommand(
     const errors: ErrorInfo[] = e instanceof FlareplanError ? await withShownPaths(e.infos, ctx.cwd) : [{ code: "E_INTERNAL" }];
     built = buildEnvelope(command, { results: [], actions: [], errors, summary: e instanceof FlareplanError ? e.code : "internal error" });
   }
-  ctx.stdout(json || !render ? printEnvelope(built.envelope, json ? "json" : "text", known) : redactOutput(`${render(built.envelope)}\n`, known));
+  if (json) ctx.stdout(printEnvelope(shortReferences(built.envelope), "json", known));
+  else ctx.stdout(render ? redactOutput(`${render(built.envelope)}\n`, known) : printEnvelope(built.envelope, "text", known));
   return built.exitCode;
 }

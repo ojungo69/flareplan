@@ -50,7 +50,7 @@ const denied = (): Promise<never> =>
 function result(text: string): CallToolResult {
   const envelope: Envelope = JSON.parse(text);
   return {
-    content: [{ type: "text", text: text.trimEnd() }],
+    content: [{ type: "text", text: JSON.stringify(envelope) }],
     structuredContent: envelope,
     ...(envelope.state === "failed" ? { isError: true } : {}),
   };

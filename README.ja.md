@@ -450,7 +450,7 @@ flareplan report --format html > report.html             # JavaScript の無い 
 | 対象 | 結果 | 詳細 |
 |---|---|---|
 | 設計書の 12 の開発用ケース | 12 件すべて合格 | `evals/dev`、`pnpm eval:dev` |
-| 根拠の検証と検索に誤りを入れた試験 | 33件すべてを検出 | [試験内容](docs/eval/mutation.md) |
+| 根拠の検証と検索に誤りを入れた試験 | 35件すべてを検出 | [試験内容](docs/eval/mutation.md) |
 | v0.7.0候補版で同じMacを使って296件をオフライン比較 | 中央値が2.54秒から1.67秒に短縮。Node.js 22・24・26でJSON全文と終了コードが一致。 | [計測条件と再現手順](docs/eval/performance.md) |
 | 公式の Cloudflare テンプレート 12 個での誤検知 | fail は 50 件中 0 件、critical も 50 件中 0 件 | `docs/eval/clean-corpus.md` |
 | 実在の一時的な D1（レベル 2） | 同時の確保 20 件で勝者は 1 件。対照では 20 件すべてが勝者になった。tested の強い合格 | `docs/eval/d1-level2.md` |

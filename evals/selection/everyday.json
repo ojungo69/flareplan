@@ -1,0 +1,437 @@
+[
+ {
+  "id": "n01",
+  "language": "ja",
+  "category": "one",
+  "query": "小さな映画館の座席予約をWorkersで作っています。同じ席が二人に売れるのは絶対NGで、誰かが席を仮押さえしたら、同じ画面を見ている他のお客さんにもその場で表示が変わるようにしてください。",
+  "workers_plan": "unknown",
+  "zone_plan": "unknown",
+  "existing": [
+   "workers"
+  ],
+  "required": [
+   [
+    "durable-objects"
+   ]
+  ],
+  "rationale": "A single per-screening coordinator serialises seat holds and pushes live updates to connected viewers."
+ },
+ {
+  "id": "n02",
+  "language": "ja",
+  "category": "one",
+  "query": "地元の花火大会のチケットを自社サイトで売っていて、発売開始の瞬間にアクセスが集中して毎年サーバーが落ちます。サーバー側は作り直せないので、あふれた人は順番待ちしてもらい、順に買えるようにしたいです。サイトはCloudflareのBusinessプランです。",
+  "workers_plan": "unknown",
+  "zone_plan": "business",
+  "existing": [],
+  "required": [
+   [
+    "waiting-room"
+   ]
+  ],
+  "rationale": "A virtual queue in front of the unchanged site admits visitors at a rate the origin can handle."
+ },
+ {
+  "id": "n03",
+  "language": "ja",
+  "category": "several",
+  "query": "事務所に置いたサーバーの勤怠システムを在宅スタッフにも使わせたいです。固定IPはなく、ルーターのポートは開けたくありません。それと、会社のGoogleアカウントを持つ人だけが入れるようにしてください。システム自体は改修できません。",
+  "workers_plan": "unknown",
+  "zone_plan": "unknown",
+  "existing": [],
+  "required": [
+   [
+    "tunnel"
+   ],
+   [
+    "cloudflare-one/access-controls/policies"
+   ]
+  ],
+  "rationale": "An outbound-only connector exposes the server without open ports, and an identity policy in front of it admits only company accounts."
+ },
+ {
+  "id": "n04",
+  "language": "ja",
+  "category": "keep",
+  "query": "工務店のサイトで、問い合わせ内容はいまD1に保存しています。件数は月に200件くらいで、今度は日付や地域で絞り込んだ一覧画面が欲しいです。何か別のサービスを足す必要はありますか？",
+  "workers_plan": "unknown",
+  "zone_plan": "unknown",
+  "existing": [
+   "workers",
+   "d1"
+  ],
+  "required": [
+   [
+    "d1"
+   ]
+  ],
+  "rationale": "Filtering a few thousand rows by date and area is ordinary SQL on the database already in use."
+ },
+ {
+  "id": "n05",
+  "language": "ja",
+  "category": "one",
+  "query": "不動産屋の物件サイトをWorkersで運営しています。担当者がスマホで撮った大きな写真をそのまま上げるので表示が重いです。一覧用の小さいサイズや詳細用の大きいサイズを自動で作って、端末に合う軽い形式で配りたいです。",
+  "workers_plan": "unknown",
+  "zone_plan": "unknown",
+  "existing": [
+   "workers"
+  ],
+  "required": [
+   [
+    "images"
+   ]
+  ],
+  "rationale": "Resizing and format conversion on delivery from uploaded originals is the image service's job."
+ },
+ {
+  "id": "n06",
+  "language": "ja",
+  "category": "one",
+  "query": "料理教室の講座を録画して会員サイトで見せたいです。生徒さんは電車の中でスマホで見ることも多いので、回線が細くても止まりにくいようにしてください。変換の仕組みを自分で持つのは無理です。",
+  "workers_plan": "unknown",
+  "zone_plan": "unknown",
+  "existing": [],
+  "required": [
+   [
+    "stream"
+   ]
+  ],
+  "rationale": "Managed video encoding with adaptive-bitrate delivery and a player covers this without own transcoding."
+ },
+ {
+  "id": "n07",
+  "language": "ja",
+  "category": "one",
+  "query": "WorkersでECをやっています。新しい購入画面をまず1割のお客さんだけに出し、不具合が出たらエンジニアでない店長が再デプロイなしですぐ戻せるようにしたいです。",
+  "workers_plan": "unknown",
+  "zone_plan": "unknown",
+  "existing": [
+   "workers"
+  ],
+  "required": [
+   [
+    "flagship"
+   ]
+  ],
+  "rationale": "Percentage rollout and a switch that changes without redeploying are feature-flag functions."
+ },
+ {
+  "id": "n08",
+  "language": "ja",
+  "category": "several",
+  "query": "介護施設の職員向けに相談チャットをWorkersで作りたいです。回答は施設の手順書PDF（R2に置いていて随時差し替えます）を根拠にし、職員ごとの担当フロアや過去の相談内容は、次に開いたときも覚えていてほしいです。何を残すかは自分たちで設計せず、会話の中から大事な事実を勝手に拾ってくれるものがいいです。検索の仕組みは自前で組みたくありません。",
+  "workers_plan": "unknown",
+  "zone_plan": "unknown",
+  "existing": [
+   "workers",
+   "r2"
+  ],
+  "required": [
+   [
+    "ai-search"
+   ],
+   [
+    "agent-memory"
+   ]
+  ],
+  "rationale": "Managed retrieval over changing documents and persistent per-user memory extracted from conversations are two separate jobs."
+ },
+ {
+  "id": "n09",
+  "language": "ja",
+  "category": "one",
+  "query": "旅行代理店の社内AIアシスタントで、AI呼び出しはすでにAI Gateway経由です。「今週の欠航情報」のような質問に古い知識で答えてしまうので、公開されているウェブの最新情報を調べてから答えるようにしてください。調べる先のサイトは事前に決められません。",
+  "workers_plan": "unknown",
+  "zone_plan": "unknown",
+  "existing": [
+   "workers",
+   "ai-gateway"
+  ],
+  "required": [
+   [
+    "web-search"
+   ]
+  ],
+  "rationale": "Finding current public results for unknown sites is web search, invoked through the gateway already in place."
+ },
+ {
+  "id": "n10",
+  "language": "ja",
+  "category": "several",
+  "query": "AIが利用者の指示でWebアプリのコードを書くサービスを作っています。利用者ごとのコードは変更履歴を残して手元にgit cloneもできるようにし、生成されたコードのnpm installとテストは他の利用者の環境に触れられない使い捨てのLinux上で走らせたいです。",
+  "workers_plan": "paid",
+  "zone_plan": "unknown",
+  "existing": [
+   "workers"
+  ],
+  "required": [
+   [
+    "artifacts"
+   ],
+   [
+    "sandbox",
+    "containers"
+   ]
+  ],
+  "rationale": "Git-compatible per-user repositories and isolated Linux execution are separate needs."
+ },
+ {
+  "id": "n11",
+  "language": "ja",
+  "category": "keep",
+  "query": "パン屋の予約受付は、注文をQueuesに入れて別のWorkerで厨房の外部システムに送っています。その外部システムがときどき落ちるので、失敗した注文はあとで自動でやり直し、何度もだめなものは消えずに残るようにしたいです。新しいサービスは要りますか？",
+  "workers_plan": "unknown",
+  "zone_plan": "unknown",
+  "existing": [
+   "workers",
+   "queues"
+  ],
+  "required": [
+   [
+    "queues"
+   ]
+  ],
+  "rationale": "Delayed retries and a dead-letter queue are built into the queue already used."
+ },
+ {
+  "id": "n12",
+  "language": "ja",
+  "category": "several",
+  "query": "Workersで動く受発注システムです。月末に、今ある請求書のHTML画面を見たままのPDFにして、自社ドメインから取引先へ自動でメール送付したいです。",
+  "workers_plan": "unknown",
+  "zone_plan": "unknown",
+  "existing": [
+   "workers"
+  ],
+  "required": [
+   [
+    "browser-run"
+   ],
+   [
+    "email-service"
+   ]
+  ],
+  "rationale": "A headless browser renders the HTML page to PDF and a transactional email service sends it from the company domain."
+ },
+ {
+  "id": "n13",
+  "language": "en",
+  "category": "one",
+  "query": "Our food delivery backend runs on Workers. Every order status change needs to be read by billing, the driver app service and a fraud checker, each at its own pace, and when we add a new consumer it should be able to reprocess last week's events.",
+  "workers_plan": "unknown",
+  "zone_plan": "unknown",
+  "existing": [
+   "workers"
+  ],
+  "required": [
+   [
+    "k2"
+   ]
+  ],
+  "rationale": "Retained, replayable events with independent readers is a durable log, not a work queue."
+ },
+ {
+  "id": "n14",
+  "language": "en",
+  "category": "several",
+  "query": "We run cold-storage warehouses and thousands of sensors post temperature readings all day. We already have an R2 bucket and want the history kept there. Auditors want us to answer ad hoc SQL questions over a year or more of raw readings, and we don't want to run any database or cluster ourselves.",
+  "workers_plan": "paid",
+  "zone_plan": "unknown",
+  "existing": [
+   "workers",
+   "r2"
+  ],
+  "required": [
+   [
+    "basin-pipelines"
+   ],
+   [
+    "basin-catalog"
+   ],
+   [
+    "basin-sql"
+   ]
+  ],
+  "rationale": "Streaming ingestion into object storage, an Iceberg catalog over it, and a serverless query engine are the three stages."
+ },
+ {
+  "id": "n15",
+  "language": "en",
+  "category": "one",
+  "query": "Our retail sales history already sits in Iceberg tables managed by Basin Catalog. The finance person just wants to run a few SQL reports a month against it without us standing up Spark or any server.",
+  "workers_plan": "unknown",
+  "zone_plan": "unknown",
+  "existing": [
+   "r2",
+   "basin-catalog"
+  ],
+  "required": [
+   [
+    "basin-sql"
+   ]
+  ],
+  "rationale": "A serverless query engine over the existing catalog is the only missing piece."
+ },
+ {
+  "id": "n16",
+  "language": "en",
+  "category": "one",
+  "query": "We're an ad agency with campaign data as loose Parquet files in our R2 bucket. Our analysts use Spark and want real tables: adding columns safely, concurrent writes that don't corrupt anything, and no extra bookkeeping server for us to babysit.",
+  "workers_plan": "unknown",
+  "zone_plan": "unknown",
+  "existing": [
+   "r2"
+  ],
+  "required": [
+   [
+    "basin-catalog"
+   ]
+  ],
+  "rationale": "A managed Iceberg catalog over the bucket gives Spark transactional tables with schema evolution."
+ },
+ {
+  "id": "n17",
+  "language": "en",
+  "category": "one",
+  "query": "Our helpdesk SaaS runs on Workers. Customers want to paste their own JavaScript to reshape incoming webhooks; each snippet must run walled off from our secrets and other customers, start in milliseconds, and take effect without us redeploying.",
+  "workers_plan": "paid",
+  "zone_plan": "unknown",
+  "existing": [
+   "workers"
+  ],
+  "required": [
+   [
+    "dynamic-workers"
+   ]
+  ],
+  "rationale": "Loading untrusted JavaScript into on-demand isolates at runtime is exactly what is needed."
+ },
+ {
+  "id": "n18",
+  "language": "en",
+  "category": "keep",
+  "query": "I host my podcast MP3s in R2 and the files are served straight from there on my own domain. A friend says I need a paid media service before the show grows or download fees will kill me. Do I need to add anything?",
+  "workers_plan": "unknown",
+  "zone_plan": "unknown",
+  "existing": [
+   "r2"
+  ],
+  "required": [
+   [
+    "r2"
+   ]
+  ],
+  "rationale": "Object storage without egress fees already serves audio downloads."
+ },
+ {
+  "id": "n19",
+  "language": "en",
+  "category": "one",
+  "query": "We run a multiplayer game server that talks a custom UDP protocol on our own machines, and attackers keep flooding its IP. We're on an Enterprise plan and want players to reach it through Cloudflare so the real address is hidden and junk traffic is absorbed.",
+  "workers_plan": "unknown",
+  "zone_plan": "enterprise",
+  "existing": [],
+  "required": [
+   [
+    "spectrum"
+   ]
+  ],
+  "rationale": "Proxying and protecting an arbitrary UDP application is the layer 4 proxy service."
+ },
+ {
+  "id": "n20",
+  "language": "en",
+  "category": "keep",
+  "query": "Our clinic booking site already sits behind Cloudflare Load Balancing with one server pool in each of two data centres. If the main one dies overnight, visitors should automatically go to the other. Do we need to buy something else for that?",
+  "workers_plan": "unknown",
+  "zone_plan": "unknown",
+  "existing": [
+   "load-balancing"
+  ],
+  "required": [
+   [
+    "load-balancing"
+   ]
+  ],
+  "rationale": "Health checks with pool failover are part of the load balancer already in place."
+ },
+ {
+  "id": "n21",
+  "language": "en",
+  "category": "several",
+  "query": "We're a small immigration law firm building client intake on Workers. Each case runs for weeks: we wait for the client to upload passport scans, then a lawyer's approval, and it must pick up where it left off after any crash. The scans must be kept too.",
+  "workers_plan": "unknown",
+  "zone_plan": "unknown",
+  "existing": [
+   "workers"
+  ],
+  "required": [
+   [
+    "workflows"
+   ],
+   [
+    "r2"
+   ]
+  ],
+  "rationale": "Long-running resumable multi-step orchestration and file storage are two separate jobs."
+ },
+ {
+  "id": "n22",
+  "language": "en",
+  "category": "keep",
+  "query": "Our coffee chain's Worker reads each shop's opening hours and today's specials from KV. Staff edit them a couple of times a day and it's fine if customers see the change a minute or so late, but traffic is about to triple. Should we move to something else?",
+  "workers_plan": "unknown",
+  "zone_plan": "unknown",
+  "existing": [
+   "workers",
+   "kv"
+  ],
+  "required": [
+   [
+    "kv"
+   ]
+  ],
+  "rationale": "Read-heavy, rarely written data that tolerates brief staleness is what the key-value store is for."
+ },
+ {
+  "id": "n23",
+  "language": "en",
+  "category": "several",
+  "query": "Our secondhand furniture marketplace runs on Workers. We want a 'looks like this' strip that finds items with similar descriptions even when the words differ, filtered by city, using our own ranking on the match scores. We don't want to sign up with an outside AI company.",
+  "workers_plan": "unknown",
+  "zone_plan": "unknown",
+  "existing": [
+   "workers"
+  ],
+  "required": [
+   [
+    "workers-ai"
+   ],
+   [
+    "vectorize"
+   ]
+  ],
+  "rationale": "A hosted model produces embeddings and a vector database returns filtered nearest neighbours with scores."
+ },
+ {
+  "id": "n24",
+  "language": "en",
+  "category": "several",
+  "query": "The sign-up form on our gym's Workers site is getting hammered by fake accounts, and real members never receive the confirmation link because we have no way to send mail. Fix both, preferably without making people pick out traffic lights.",
+  "workers_plan": "unknown",
+  "zone_plan": "unknown",
+  "existing": [
+   "workers"
+  ],
+  "required": [
+   [
+    "turnstile"
+   ],
+   [
+    "email-service"
+   ]
+  ],
+  "rationale": "An unobtrusive bot check and transactional email solve the two separate problems."
+ }
+]

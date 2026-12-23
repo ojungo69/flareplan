@@ -375,8 +375,13 @@ Call `flareplan_recommend` with a goal. On an unpinned server, omit `project` an
 }
 ```
 
-For multiple jobs, add one to four product-neutral phrases in `roles`, each up to 120 characters and without
-commas. Keep optional improvements out of the required roles. The CLI uses a comma-separated value such as
+For multiple jobs, add one to four entries in `roles`, each up to 120 characters and without commas. Use a short,
+product-neutral phrase. From version 0.11.0, prefer a capability ID when the tool's schema lists one that fits, such as
+`object-storage`. The agent has read the request, and the tool only matches its wording:
+[on 24 everyday requests](eval/service-selection.md#what-happens-on-requests-it-has-never-seen) IDs found every expected
+service in one design 22 times, phrases 14 times and the request alone 4 times. When you name no job or one is not
+recognized, the `recommend.name-jobs` Action returns the list of IDs.
+Keep optional improvements out of the required roles. The CLI uses a comma-separated value such as
 `--roles "object creation notifications,SQL database"`. This surfaces the queue dependency between an R2
 notification and a downstream write. Check delivery retries, duplicate handling and SQL consistency separately.
 
@@ -418,6 +423,7 @@ ga_only: true
 | --- | --- |
 | `profile`, `baseline` | Which services did the caller identify or the scan find, and which roles remain unverified? |
 | `role_searches` | Which candidates match each role, starting at index zero? Check `supported_by`, `required_products`, and the actual excerpts for `researched`. |
+| `unconfirmed_capabilities` | What else does the wording of the goal suggest, beyond the jobs you named by ID? Add a role if the request needs it. Nothing here counts as a requirement. |
 | `mapped_role_indexes`, `unmapped_role_indexes` | Which requested jobs have a candidate with evidence and its required intermediaries in this particular design? The baseline and options include these fields when you supply roles. |
 | `role_comparisons` | What could you change one job at a time? Look up the reference design, the products it needs for other jobs and the evidence behind each alternative. |
 | `example_fact_ids` | Which official example shows the connection between services in this option? Resolve each ID in `facts`. Check its scope and the SDK version before applying it. |
@@ -464,7 +470,8 @@ shell, the script-only alternative cannot satisfy it. Confirm any required Git i
   partial, and a packaged citation cannot confirm a deployment.
 - `listing_candidates` contains relevant additions since the snapshot. A null value leaves the listing
   comparison unresolved. `documentation_matches` contains at most one direct excerpt from the product's
-  own checked pages per candidate. Resolve its `quote_ref` and `url_ref` in `untrusted`.
+  own checked pages per candidate. Resolve its `quote_ref` and `url_ref` in `untrusted`. Once a job has a
+  reviewed product, FlarePlan does not read the pages of its other candidates. Use `flareplan_compare` for one of those.
   `announcement_refs` points to matching terms in `emerging.leads` by `ref`. These three fields supply
   research leads. A primary source and an integration check are still needed.
 
@@ -569,7 +576,8 @@ name to the displayed tool name. Searching with `{"query":"object storage"}` ret
 and their product identifiers. To compare those two products directly, pass
 `{"products":["r2","kv"],"query":"serving image files"}` to `flareplan_compare`. Product names and
 quotes carry references such as `name_ref` and `quote_ref`. Match a reference to `untrusted[].source`
-to read the original text, then check its source and date. A directory entry or a keyword match
+to read the original text, then check its source and date. From version 0.11.0 these names are short (`t1`, `t2` …),
+and a text that several fields cite is listed once. A directory entry or a keyword match
 is a lead for research. An `unknown` needs the evidence described by its Action.
 
 ### Compare a requirement against today's sources

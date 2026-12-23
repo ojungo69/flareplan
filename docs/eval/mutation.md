@@ -43,5 +43,7 @@ an unmutated copy.
 | `changed-listing-reuses-terms` | changing only the end of a public listing keeps the old search terms | `test/discover/search-index.test.ts` | killed |
 | `caller-dictionary-replaced` | a request ignores changes in a custom vocabulary and reuses the first dictionary | `test/discover/search-index.test.ts` | killed |
 | `changed-sitemap-reuses-urls` | a changed Blog sitemap returns the previous articles when its XML starts with the same tag | `test/collect/sources/publication-archives.test.ts` | killed |
+| `wording-overrides-named-jobs` | a word in the request adds a requirement to the jobs the agent named, so no design covers them all | `test/discover/named-jobs.test.ts` | killed |
+| `one-name-for-two-texts` | a location that stands for two different texts gets one short name, so a citation can show the wrong text | `test/core/output.test.ts` | killed |
 
-Killed: 33 of 33.
+Killed: 35 of 35.

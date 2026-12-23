@@ -9,12 +9,17 @@ pnpm eval:discovery
 pnpm eval:discovery --roles
 pnpm eval:discovery --transfer
 pnpm eval:discovery --transfer --roles
+pnpm eval:discovery --everyday
+pnpm eval:discovery --everyday --described
+pnpm eval:discovery --everyday --named
 pnpm eval:familiarity
+pnpm eval:answers
 ```
 
 These commands run without network access or Cloudflare credentials. The first checks the saved answer spans
-and recomputes points. The next four run the current CLI on public synthetic requests against the packaged
-snapshot. The last adds background about unrelated products to the same requests. See the
+and recomputes points. The next seven run the current CLI on public synthetic requests against the packaged
+snapshot. The familiarity check adds background about unrelated products to the same requests. The last command counts
+what Claude Code recommended with and without FlarePlan. See the
 [results and limits](../../docs/eval/service-selection.md).
 
 ## Paired agent pilot
@@ -68,6 +73,33 @@ The original file digests were
 `e078d14e94b0a91e55c2e4636914879edd734cf5122e530b5a0b945cb5f53bdb`.
 See [initial-discovery.json](initial-discovery.json) for the archived first run. The earlier outputs remain
 historical. The rerun uses the current implementation and may change when coverage changes.
+
+## Everyday requests
+
+[everyday.json](everyday.json) holds 24 requests, 12 in Japanese and 12 in English, in the words a shop owner or a
+developer would use. An agent wrote them and their target groups from the 34 product names and official one-line
+descriptions. It saw neither the implementation nor the capability IDs nor any earlier question. We recorded the file's
+digest before the change it measures:
+`7de7acb6d35cc8eb5783a3e22dbeeefe694947ad3ee3544446fd30bbd2ce70ff`.
+
+[everyday-roles.json](everyday-roles.json) holds the jobs that two more agents read in those requests. Each got the
+requests without the targets, the tool's definition and its paragraph of the skill. `described` comes from the
+definition in 0.10.1, which asks for short phrases. `named` comes from the one that lists the capability IDs. The model
+(Claude Sonnet) and the rest of the prompt were the same. See the
+[results](../../docs/eval/service-selection.md#what-happens-on-requests-it-has-never-seen).
+
+[everyday-answers.json](everyday-answers.json) records 264 Claude Code sessions, one per request and run, on
+December 23. Each started in an empty folder without user settings, with `claude -p`, the built-in WebSearch and WebFetch
+and, in the FlarePlan runs, the skill and the MCP server from the checkout. The prompt was the request followed by:
+
+> Which Cloudflare services should I use for this? I already use: Workers.
+> Answer with JSON only: {"use": [official names of the products that do the job, including ones I already have],
+> "add": [only the ones I need to add], "why": "one or two sentences"}
+
+Japanese requests had the same question in Japanese. The file keeps product IDs, the tools called, whether the answer
+mentions a beta or preview, and the cost Claude Code reported. It leaves out the prose. A name outside the reviewed
+products, such as DNS, stays as the agent wrote it. See
+[what changed](../../docs/eval/service-selection.md#does-it-change-what-an-agent-picks).
 
 ## Familiarity check
 

@@ -17,6 +17,9 @@ const fold = (s: string) => s.normalize("NFKC").toLowerCase().replace(/\s+/g, " 
 const ASCII = /^[\x20-\x7e]+$/;
 const escape = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 
+/** Whether a job was named by a capability ID rather than described. */
+export const isCapabilityId = (job: string) => Object.hasOwn(loadLexicon(), fold(job));
+
 /** English keywords from the packaged lexicon match a whole word or phrase, including a plain suffix. */
 export function englishKeyword(keyword: string): RegExp {
   // A consonant before the final y changes the plural of words such as proxy and repository.
@@ -57,7 +60,8 @@ function matcher(keyword: string): (text: string, tight: string) => boolean {
 
 function compile(lexicon: Lexicon) {
   return Object.entries(lexicon).map(([capability, words]) => ({
-    capability, terms: [...words.en, ...words.ja].map(matched => ({ matched, test: matcher(matched) })),
+    // An agent that has read the request can name the capability itself, with or without the hyphens.
+    capability, terms: [capability, capability.replaceAll("-", " "), ...words.en, ...words.ja].map(matched => ({ matched, test: matcher(matched) })),
   }));
 }
 

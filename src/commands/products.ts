@@ -165,9 +165,8 @@ function comparisonEvidence(product: IndexedProduct | undefined, research: Resea
 export function citePages(research: Research | undefined, row: number, untrusted: Untrusted[]) {
   const pages = (research?.pages ?? []).map(({ url, requested, ...page }, i) => {
     const prefix = `products[${row}].pages[${i}]`;
-    const requested_url_ref = reference(untrusted, prefix + ".requested_url", requested);
-    const url_ref = url === requested ? requested_url_ref : reference(untrusted, prefix + ".resolved_url", url);
-    return { ...page, url_ref, requested_url_ref, resolved_url_ref: page.status === "ok" ? url_ref : null };
+    const requested_url_ref = url === requested ? undefined : reference(untrusted, prefix + ".requested_url", requested);
+    return { ...page, url_ref: reference(untrusted, prefix + ".url", url), ...(requested_url_ref ? { requested_url_ref } : {}) };
   });
   const byRequest = new Map(research?.pages.map((p, i) => [p.requested, pages[i]!]));
   function cite(hits: Research["excerpts"], group: string) {
@@ -175,7 +174,7 @@ export function citePages(research: Research | undefined, row: number, untrusted
       const prefix = `products[${row}].${group}[${i}]`;
       const source = byRequest.get(ex.requested)!;
       return { quote_ref: reference(untrusted, prefix + ".quote", ex.text), heading_ref: ex.heading ? reference(untrusted, prefix + ".heading", ex.heading) : null,
-        url_ref: source.url_ref, ...(ex.requested !== ex.url ? { requested_url_ref: source.requested_url_ref } : {}), fetched_at: ex.fetched_at };
+        url_ref: source.url_ref, ...(source.requested_url_ref ? { requested_url_ref: source.requested_url_ref } : {}) };
     });
   }
   const conditions = research?.condition_excerpts ?? [];

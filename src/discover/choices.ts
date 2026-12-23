@@ -348,9 +348,10 @@ export function designs(terms: ReturnType<typeof goalQuery>, current: string[], 
   // Preserve a single-service alternative when a capability is mapped but no composition rule fires.
   for (const p of loadCatalog().products) {
     if (candidates.length || terms.omit.has(p.id)) continue;
-    if (dependencies(capabilities).some(d => terms.omit.has(d.product) && p.capabilities.some(c => c.capability === d.feature))) continue;
+    const needed = dependencies(capabilities).filter(d => p.capabilities.some(c => c.capability === d.feature)).map(d => d.product);
+    if (needed.some(id => terms.omit.has(id))) continue;
     if (!p.capabilities.some(c => capabilities.has(c.capability))) continue;
-    candidates.push(design("single-service", [p.id], "The documented conditions for the requested capability apply.",
+    candidates.push(design("single-service", [p.id, ...needed], "The documented conditions for the requested capability apply.",
       "Evaluate the service alone before adding dependencies.", "Check the cited conditions and the project's limits.", "A hard requirement remains uncovered."));
   }
   return candidates.slice(0, 6);

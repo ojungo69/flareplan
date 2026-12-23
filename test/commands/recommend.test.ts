@@ -42,6 +42,10 @@ async function run(args: string[], pages: Record<string, string> = {}, slow?: st
   return { raw, env, exit, requests, result };
 }
 const query = (text: string) => ["--offline", "--query", text];
+/** The text behind each reference, as an agent resolves it. */
+const textOf = (env: Envelope) => (ref: string | null) => env.untrusted.find(u => u.source === ref)?.text;
+type Read = { research: { pages: { url_ref: string }[]; excerpts: { quote_ref: string }[]; condition_excerpts: { quote_ref: string }[] }[] };
+const readings = (result: unknown) => (result as Read).research;
 
 it.each(["Bulk Redirects", "一括リダイレクト"])("surfaces Rules for %s without certifying access or prescribing a design", async text => {
   const { result, requests } = await run(query(text));
@@ -265,8 +269,8 @@ it.each([false, true])("matches a verified heading before capping or deduplicati
 
 it("extracts separate condition passages even when they do not match the workload vocabulary", async () => {
   const { result, env } = await run(["--query", "Archive waveforms", "--roles", "Orbit Vault", "--zone-plan", "pro"], afterLaunch);
-  const conditions = env.untrusted.filter(u => u.source.includes("condition_excerpts") && u.source.endsWith(".quote"));
-  expect(conditions.map(c => c.text)).toEqual(expect.arrayContaining([
+  const conditions = readings(result).flatMap(r => r.condition_excerpts).map(c => textOf(env)(c.quote_ref));
+  expect(conditions).toEqual(expect.arrayContaining([
     "Orbit Vault is in public beta.", "The free tier has a daily quota.", "It integrates with other data services.",
   ]));
   expect(result).toMatchObject({ research: expect.arrayContaining([expect.objectContaining({
@@ -832,12 +836,12 @@ it("reserves a directly supported role when more general names would fill the fi
 it("searches a shared document for both roles without fetching it twice", async () => {
   const docs = "https://developers.cloudflare.com/";
   const root = docs + "orbit-storage/";
-  const { requests, env } = await run(["--query", "Two independent roles", "--roles", "archive lunar telemetry,normalize sensor polarization"], {
+  const { requests, env, result } = await run(["--query", "Two independent roles", "--roles", "archive lunar telemetry,normalize sensor polarization"], {
     [docs + "directory/"]: `[**Orbit Storage** Archive lunar telemetry and normalize sensor polarization](${root})`,
     [root]: "# Orbit Storage\n\nArchive lunar telemetry in a cold store.\n\nNormalize sensor polarization at read time.",
   });
   expect(requests.filter(url => url === root)).toHaveLength(1);
-  const texts = env.untrusted.filter(u => u.source.includes(".excerpts[")).map(u => u.text);
+  const texts = readings(result).flatMap(r => r.excerpts).map(e => textOf(env)(e.quote_ref));
   expect(texts).toContain("Archive lunar telemetry in a cold store.");
   expect(texts).toContain("Normalize sensor polarization at read time.");
 });
@@ -853,8 +857,8 @@ it("checks the exact excerpt for each role on a previously listed product withou
   expect(requests.filter(url => url === root)).toHaveLength(1);
   const quote = env.untrusted.find(u => u.text === "Collect lunar telemetry from the current receiver.");
   expect(quote).toBeDefined();
-  const link = env.untrusted.find(u => u.text === root && u.source.includes(".pages["));
-  expect(link).toBeDefined();
+  const link = env.untrusted.find(u => u.text === root);
+  expect(readings(result)[0]?.pages.map(p => p.url_ref)).toContain(link?.source);
   expect(result).toMatchObject({
     options: [],
     role_comparisons: [{
@@ -1125,7 +1129,7 @@ it.each(["", ",transactional email"])("links integration examples to the final c
   const example = result.facts.filter(f => f.id === "SF-sandbox-artifacts-example");
   expect(example).toHaveLength(1);
   expect(env.untrusted.find(u => u.source === example[0]?.url_ref)?.text).toBe("https://developers.cloudflare.com/artifacts/examples/sandbox-sdk-artifacts/");
-  expect(new Set(result.facts.map(f => f.url_ref)).size).toBe(result.facts.length);
+  expect(new Set(result.facts.map(f => f.quote_ref)).size).toBe(result.facts.length);
 });
 
 it("reuses the official page within one recommendation, even after a failed read", async () => {

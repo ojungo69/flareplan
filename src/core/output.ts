@@ -140,6 +140,42 @@ export function buildEnvelope(
   return { envelope, exitCode };
 }
 
+/** Rewrites the citations in a result: a string, or a list of strings, under a key such as quote_ref or condition_refs. */
+function mapCitations(value: unknown, rename: (source: string) => string, key = ""): unknown {
+  if (typeof value === "string") return /(?:^|_)refs?$/.test(key) ? rename(value) : value;
+  if (Array.isArray(value)) return value.map(item => mapCitations(item, rename, key));
+  if (value === null || typeof value !== "object") return value;
+  return Object.fromEntries(Object.entries(value).map(([name, field]) => [name, mapCitations(field, rename, name)]));
+}
+
+/**
+ * Names each text the results cite t1, t2 … and lists it once. Its location repeats what the citing field already says,
+ * and spelled out twice per text it filled more of an agent's context than the texts themselves. A text nothing cites
+ * keeps its location, and so does a location that stands for more than one text.
+ */
+export function shortReferences(env: Envelope): Envelope {
+  const cited = new Set<string>();
+  const rewrite = (rename: (source: string) => string) => env.results.map(result => mapCitations(result, rename));
+  rewrite(source => {
+    cited.add(source);
+    return source;
+  });
+  const places = Map.groupBy(env.untrusted, u => u.source);
+  const names = new Map<string, string>();
+  const renamed = new Map<string, string>();
+  const untrusted = env.untrusted.flatMap(entry => {
+    if (!cited.has(entry.source) || places.get(entry.source)!.length > 1) return [entry];
+    const text = JSON.stringify([entry.provenance, entry.text]);
+    const known = names.get(text);
+    const source = known ?? "t" + (names.size + 1);
+    names.set(text, source);
+    renamed.set(entry.source, source);
+    return known ? [] : [{ ...entry, source }];
+  });
+  if (!renamed.size) return env;
+  return { ...env, results: rewrite(source => renamed.get(source) ?? source), untrusted };
+}
+
 /** Text mode echoes input (YAML values, paths in errors): redact each field before shortening it. */
 function textLines(env: Envelope, known: Known): string[] {
   const short = (s: string, max: number) => clean(s, max, known);

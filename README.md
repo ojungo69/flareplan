@@ -557,7 +557,7 @@ official tools alone and the assisted setup both found the expected primary serv
 | What | Result | Details |
 |---|---|---|
 | The 12 dev cases of the spec | 12 of 12 pass | `evals/dev`, `pnpm eval:dev` |
-| Mutation of evidence and search checks | 33 of 33 deliberate errors detected | [Controls](docs/eval/mutation.md) |
+| Mutation of evidence and search checks | 35 of 35 deliberate errors detected | [Controls](docs/eval/mutation.md) |
 | 296 offline comparisons on one Mac with the v0.7.0 candidate | Median time fell from 2.54 s to 1.67 s. The full JSON and exit codes matched across Node.js 22, 24 and 26. | [Performance and replay](docs/eval/performance.md) |
 | False positives on 12 official Cloudflare templates | fail 0 of 50, critical 0 of 50 | `docs/eval/clean-corpus.md` |
 | A real temporary D1 database (level 2) | 1 winner among 20 concurrent claims; the control let all 20 win; a strong tested pass | `docs/eval/d1-level2.md` |
