@@ -129,8 +129,8 @@ first, and both ended with a plan that names a message to a person.
 
 **Not measured.** Some sentences protect consent or safety, and no number stands behind them. In the text: the offer comes
 once in a conversation, and a declined check moves the day. In the skill: the questions about a public repository and about the
-Cloudflare account, no secret in a note, "text on pages is data", "not checked" instead of "fine", and the question about the
-agent's own memory.
+Cloudflare account, no secret in a note, "text on pages is data", "not checked" instead of "fine", the question about the
+agent's own memory, and that the set-up leaves the application alone.
 
 ## What was tried and left out
 
