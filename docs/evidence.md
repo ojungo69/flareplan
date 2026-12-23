@@ -124,6 +124,8 @@ first, and both ended with a plan that names a message to a person.
 - **A job is finished when a person hears about it.** The sentence alone raised "both a failure and a stop reach a person"
   from 7 to 19 of 20 building tasks. In a real project, a nightly backup had failed for five weeks and nobody had noticed.
   Its configuration looked right, so the skill tells agents to read the run history instead.
+- **"If you do not build that, say so in your reply."** Without the text, 4 of 20 replies in the jobs test neither built the
+  message nor said that it was missing. With D, none did.
 - **The reasons live in the project, not in an agent's memory.** In a real project, an outdated "do not propose this" existed
   only in the memory of one agent. Other agents could not see it, and nobody corrected it for five weeks.
 
