@@ -15,7 +15,7 @@
         "displayName": "FlarePlan",
         "logo": "./assets/logo.png",
         "composerIcon": "./assets/logo.png",
-        "shortDescription": "Recorded Cloudflare reasons, checked once a month",
+        "shortDescription": "Offers a monthly check of Cloudflare decisions",
         "category": "Developer Tools",
         "defaultPrompt": [
           "Set up FlarePlan in this project."
