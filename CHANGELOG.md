@@ -9,15 +9,16 @@ All notable changes to FlarePlan are recorded here. The format follows
 ### Added
 
 - Name a job by its capability ID in `roles`, for example `single-winner`. The tool's schema lists the IDs. FlarePlan
-  requires the jobs the agent named and reports what the wording also suggests in `unconfirmed_capabilities`. On 24
+  then requires the jobs the agent named. The wording of the request still sets limits, and what else it suggests goes to
+  `unconfirmed_capabilities`. A request can also refuse a job by its ID. On 24
   requests it had never seen, one design contained every expected service 22 times, up from 14 with phrases.
   [Study and limits](docs/eval/service-selection.md#what-happens-on-requests-it-has-never-seen)
-- A `recommend.name-jobs` Action returns the IDs when no job was named or one was not recognized.
+- A `recommend.name-jobs` Action returns the IDs when no job was named or one was not recognized. Text output lists them.
 
 ### Changed
 
-- Replies are about 40% shorter: 19,719 characters on average for the 24 requests, down from 33,411. With four jobs and the
-  archive, Claude Code had saved the 65,207 characters to a file and shown its model the first 2 KB.
+- Replies to the same 24 requests are a third shorter: 22,337 characters on average, down from 33,411. With four jobs and
+  the archive, Claude Code had saved the 65,207 characters to a file and shown its model the first 2 KB.
   - JSON names each cited text once (`t1`, `t2` …) instead of spelling out its location twice. The MCP text block has no
     indentation. A page names the address that was asked for only after a redirect, and an excerpt takes its time from
     its page.
@@ -29,6 +30,8 @@ All notable changes to FlarePlan are recorded here. The format follows
 
 - A job's candidates start with the product reviewed for it. "Object storage" led to a page on the legacy storage API of
   Durable Objects because its description shares the words.
+- A design for one service includes the products that service cannot run without. An Iceberg catalog came without its R2
+  bucket.
 
 ## [0.10.1] - 2026-12-14
 

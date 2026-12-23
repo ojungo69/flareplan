@@ -179,9 +179,16 @@ it("identifies the specific scope of each rechecked quotation", async () => {
   expect(env.untrusted.find(u => u.source === fact.applies_to_ref)).toMatchObject({ text: expected, provenance: "inferred" });
 });
 
-it.each(["画像を保存せずにPDFを作る", "ファイルを保存しない", "Do not store images"])("ignores a negated storage workload in %s", async query => {
+async function suggestedWorkloads(query: string) {
   const { result, env } = await run(["search", "--query", query, "--offline"]);
-  const suggestions = env.untrusted.filter(r => r.source.endsWith(".workload_hint.term")).map(r => r.text);
+  const refs = result.items.flatMap(item => (item as { workload_hint?: { term_ref: string } }).workload_hint?.term_ref ?? []);
+  return { result, suggestions: refs.map(ref => env.untrusted.find(u => u.source === ref)?.text) };
+}
+it.each(["画像を保存", "ファイル保存", "image storage"])("suggests the requested storage workload %s", async query => {
+  expect((await suggestedWorkloads(query)).suggestions).toContain(query);
+});
+it.each(["画像を保存せずにPDFを作る", "ファイルを保存しない", "Do not store images"])("ignores a negated storage workload in %s", async query => {
+  const { result, suggestions } = await suggestedWorkloads(query);
   expect(suggestions).not.toContain("画像を保存");
   expect(suggestions).not.toContain("ファイル保存");
   expect(suggestions).not.toContain("image storage");

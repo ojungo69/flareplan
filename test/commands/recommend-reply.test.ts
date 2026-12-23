@@ -35,12 +35,12 @@ function fullest(url: string): string {
   return ["# Guide", ...facts, ...talk, ...terms.map((term, i) => long(`The service ${term}`, i))].join("\n\n");
 }
 
-async function reply(roles: string[], goal = `We need ${roles.join(", ")} for one application`) {
+async function reply(roles: string[], goal = `We need ${roles.join(", ")} for one application`, pages: Record<string, string> = {}) {
   let raw = "";
   await main(["recommend", "--json", "--query", goal, "--roles", roles.join(","), "--current", "workers"], {
     cwd: ".", now: "2026-12-23T00:00:00.000Z", stdout: chunk => { raw += chunk; },
     exec: async () => { throw new Error("no account"); },
-    fetcher: async url => ({ status: 200, finalUrl: url.href, body: fullest(url.href), contentType: url.href === BLOG ? "application/rss+xml" : "text/markdown" }),
+    fetcher: async url => ({ status: 200, finalUrl: url.href, body: pages[url.href] ?? fullest(url.href), contentType: url.href === BLOG ? "application/rss+xml" : "text/markdown" }),
   });
   return Envelope.parse(JSON.parse(raw));
 }
@@ -75,4 +75,52 @@ it("shows the announcements for the jobs the agent named, not for other words in
     ((await reply(roles, "Object storage stays as it is. Billing must replay its events.")).results[0] as { emerging: { leads: unknown[] } }).emerging.leads;
   expect(await leads(["durable-event-replay"])).toEqual([]);
   expect((await leads(["object-storage"])).length).toBeGreaterThan(0);
+});
+
+interface Advice {
+  emerging: { new_listings: string[] | null; leads: { title_ref: string; direct_role_indexes: number[] }[] };
+  role_searches: { candidates: string[]; supported_by: string[]; new_listings: string[] | null }[];
+  research: { slug: string }[];
+}
+const goal = "Build what we described.";
+/** Adds listings that were not there when the packaged index was reviewed. */
+const launched = (...rows: [name: string, description: string][]) => ({
+  [docs + "directory/"]: listings[docs + "directory/"] + rows.map(([name, text]) => `\n[**${name}** ${text}](${docs}${name.toLowerCase().replaceAll(" ", "-")}/)`).join(""),
+});
+const advise = async (roles: string[], pages: Record<string, string>) => (await reply(roles, goal, pages)).results[0] as Advice;
+
+it("reports a new listing for a job named by its ID, and still reads up on the product reviewed for it", async () => {
+  const advice = await advise(["object-storage"], launched(["Object Storage Vault", "Object storage for files nobody opens"]));
+  expect(advice.role_searches[0]).toMatchObject({ candidates: expect.arrayContaining(["object-storage-vault", "r2"]), supported_by: ["r2"] });
+  expect(advice.role_searches[0]!.candidates[0]).toBe("object-storage-vault");
+  expect(advice.emerging.new_listings).toEqual(["object-storage-vault"]);
+  expect(advice.research.map(r => r.slug)).toEqual(expect.arrayContaining(["object-storage-vault", "r2"]));
+});
+
+it("reports no new listing only after looking for one", async () => {
+  expect((await advise(["object-storage"], {})).emerging.new_listings).toEqual([]);
+  expect((await advise(["object-storage"], { [docs + "directory/"]: "# Moved" })).emerging.new_listings).toBeNull();
+});
+
+it("keeps the best match among the candidates when weaker new listings share a word with an unreviewed job", async () => {
+  const pages = launched(["Lamp Tools", "Tools for lamps"], ["Desk Tools", "Tools for desks"], ["Yard Tools", "Tools for yards"]);
+  const [job] = (await advise(["run third-party tools on the cloud"], pages)).role_searches;
+  expect(job).toMatchObject({ supported_by: [] });
+  expect(job!.candidates[0]).toBe("zaraz");
+});
+
+it("keeps reading while no candidate covers all that a job asks for", async () => {
+  const advice = await advise(["scheduled job that writes to object storage"], {});
+  const [job] = advice.role_searches;
+  // R2 is reviewed for the storage half only, so it settles nothing.
+  expect(job).toMatchObject({ candidates: expect.arrayContaining(["r2"]), supported_by: [] });
+  expect(advice.research.map(r => r.slug)).toEqual(expect.arrayContaining(job!.candidates));
+});
+
+it.each([
+  ["browser-page-export", "Take a screenshot of any page in one call"], ["single-winner", "Settle simultaneous writes without a race condition"],
+  ["transactional-email", "Send email from your application"],
+])("finds the news for %s in the words an article uses for it", async (id, title) => {
+  const pages = { [BLOG]: `<rss><channel><item><title>${title}</title><link>https://blog.cloudflare.com/news/</link></item></channel></rss>`, [CHANGELOG]: "# Changelog", [WRANGLER]: "# wrangler" };
+  expect((await advise([id], pages)).emerging.leads).toMatchObject([{ direct_role_indexes: [0] }]);
 });

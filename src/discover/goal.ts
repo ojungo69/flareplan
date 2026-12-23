@@ -1,6 +1,5 @@
 import { localQuery } from "./product-search.ts";
-import { dependencies } from "./dependencies.ts";
-import { englishKeyword, guessCapabilities, isCapabilityId, loadLexicon } from "./lexicon.ts";
+import { capabilityId, englishKeyword, guessCapabilities, loadLexicon } from "./lexicon.ts";
 import { escapeRe } from "../core/redact.ts";
 import { imageFlow, imageLimits, maskImageExclusions, requestsImageWork } from "./image-flow.ts";
 import {
@@ -104,8 +103,12 @@ function signalGroup(id: string, language: "en" | "ja", pattern: string) {
   return group;
 }
 const groups = signals.map(([id, e, j]) => ({ id, en: signalGroup(id, "en", e), ja: signalGroup(id, "ja", j) }));
-const en = new RegExp(String.raw`\b(?:${groups.map(g => g.en).join("|")})\b`, "g");
-const ja = new RegExp("(?:メッセージ[をの](?=要約|翻訳|分類))?(?:" + groups.map(g => g.ja).join("|") +
+// A request can also refuse a job by the ID an agent names it with. Try a whole ID before the words it starts with.
+const ids = Object.keys(loadLexicon());
+const wholeId = "(" + ids.toSorted((a, b) => b.length - a.length).join("|") + ")";
+const refusable = new Set([...scoped, ...ids.filter(id => !signals.some(([known]) => known === id))]);
+const en = new RegExp(String.raw`\b(?:${[wholeId, ...groups.map(g => g.en)].join("|")})\b`, "g");
+const ja = new RegExp("(?:メッセージ[をの](?=要約|翻訳|分類))?(?:" + [wholeId, ...groups.map(g => g.ja)].join("|") +
   ") ?[はがをも]? ?(?:不要|禁止|不可|いらない|要らない|(?:する)?必要[はがも]?(?:ない|ありません|なし)|使わない|なしで|" +
   eventRefusal + "|しない(?!といけ|となら)|しません)", "g");
 
@@ -143,7 +146,7 @@ function exclude(text: string) {
     return " ";
   });
   let end = -1;
-  const english = text.replace(en, (word: string, ...args: (string | undefined | number)[]) => {
+  const english = text.replace(en, (word: string, named: string | undefined, ...args: (string | undefined | number)[]) => {
     const offset = args[signals.length] as number;
     const before = text.slice(Math.max(0, offset - 60), offset);
     const after = text.slice(offset + word.length);
@@ -151,10 +154,10 @@ function exclude(text: string) {
     const trailing = /^ (?:is|are) (?:not (?:needed|required|allowed)|unnecessary|prohibited|forbidden)\b/.test(after);
     if (!trailing && !joined && !negated(before)) return word;
     end = offset + word.length;
-    return refuse(signals[args.findIndex(arg => typeof arg === "string")]![0], word);
+    return refuse(named ?? signals[args.findIndex(arg => typeof arg === "string")]![0], word);
   });
-  const goal = english.replace(ja, (word: string, ...groups: (string | undefined)[]) =>
-    refuse(signals[groups.findIndex(Boolean)]![0], word));
+  const goal = english.replace(ja, (word: string, named: string | undefined, ...groups: (string | undefined)[]) =>
+    refuse(named ?? signals[groups.findIndex(Boolean)]![0], word));
   return { goal, excluded: [...excluded], excludedStores, assigned: assignedOnly(goal, assigned) };
 }
 
@@ -446,7 +449,7 @@ function outsideScope(text: string) {
 }
 
 function blockedFeatures(terms: string[]) {
-  const blocked = new Set(terms.filter(id => scoped.has(id)));
+  const blocked = new Set(terms.filter(id => refusable.has(id)));
   if (blocked.has("web-search-routing")) blocked.add("public-web-search");
   if (blocked.has("public-web-search") || blocked.has("model-gateway")) blocked.add("web-search-routing");
   return blocked;
@@ -462,7 +465,7 @@ function requestPart(text: string, declined: string[] = []) {
   const writes = eventOutputs(goal);
   // A separate recorded-video job can coexist with a live stream that must not be recorded.
   if (!declined.includes("video-storage") && requestsStorage(goal)) blocked.delete("video-storage");
-  return { original, ...part, goal, restricted, onlyDeclined, blocked, writes };
+  return { original, ...part, declined, goal, restricted, onlyDeclined, blocked, writes };
 }
 
 function restrictStores(parts: ReturnType<typeof requestPart>[]) {
@@ -502,18 +505,26 @@ function parsePart(part: ReturnType<typeof requestPart>, context: Context) {
   const externalHandler = !!context.externalHandler || excluded.includes("pages-handler");
   let comparison = new Set<string>();
   let declinedFeature = !goal.trim() && part.blocked.size > 0;
+  const job = capabilityId(original);
   const terms = localQuery(goal, (caps, phrase) => {
-    specificRoles(caps, phrase, shell);
-    if (part.writes.size) caps.add("streaming-ingestion");
-    icebergRoles(caps, phrase, excluded.includes("iceberg-write"));
-    modelWork(caps, phrase, part.restricted);
+    if (job) {
+      caps.clear();
+      // Refusing one database leaves the SQL job open for another.
+      if (part.declined.includes(job) && !(job === "sql-relational" && part.excludedStores.size)) declinedFeature = true;
+      else caps.add(job);
+    } else {
+      specificRoles(caps, phrase, shell);
+      if (part.writes.size) caps.add("streaming-ingestion");
+      icebergRoles(caps, phrase, excluded.includes("iceberg-write"));
+      modelWork(caps, phrase, part.restricted);
+    }
     embeddings.refine(caps, phrase);
     for (const id of part.blocked) if (caps.delete(id)) declinedFeature = true;
     if (excluded.includes("image-transformation")) caps.delete("image-transformation");
     if (context.keepObjects) caps.delete("object-lifecycle");
     comparison = checkImplementations(caps, phrase, !!context.existingKV);
     if (externalHandler) caps.delete("static-site-form-handler");
-    else if (context.handlesOnPages || (context.existingPages && wantsFormHandler(phrase))) {
+    else if (!job && (context.handlesOnPages || (context.existingPages && wantsFormHandler(phrase)))) {
       caps.add("static-site-form-handler");
     }
   });
@@ -534,7 +545,7 @@ function parsePart(part: ReturnType<typeof requestPart>, context: Context) {
   const overlaps = /overlapping intervals|任意の時間|時間帯の重複/.test(goal);
   // Keep the independent SQL requirement visible but never use D1 to cover it if that target was declined.
   const blocked = part.excludedStores.has("d1") ? new Set([...part.blocked, "sql-relational"]) : part.blocked;
-  return { ...terms, excluded, blocked, writes: part.writes, ga, omit, external, overlaps, shell, comparison, declinedFeature, imageFlow: imageFlow(goal),
+  return { ...terms, wording: terms.phrase, excluded, blocked, writes: part.writes, ga, omit, external, overlaps, shell, comparison, declinedFeature, imageFlow: imageFlow(goal),
     suppliedVectors: embeddings.suppliedVectors, declinedEmbedding: embeddings.declined(goal),
     declinedModel: !terms.capabilities.size && (part.onlyDeclined || embeddings.onlyDeclined(goal)),
     formConflict: !!context.formConflict, externalHandler };
@@ -568,7 +579,7 @@ export function splitGoal(query: string, phrases: string[], ga?: boolean, curren
   const existingPages = current.includes("pages");
   const existingKV = current.includes("kv");
   const original = requestPart(query);
-  const inherited = [...original.excluded.filter(id => !scoped.has(id)), ...original.blocked];
+  const inherited = [...original.excluded.filter(id => !refusable.has(id)), ...original.blocked];
   const duties = phrases.map(text => requestPart(text, [...inherited, ...assignedRoles(text, original.assigned)]));
   restrictStores([original, ...duties]);
   restrictWriters([original, ...duties]);
@@ -591,18 +602,18 @@ export function splitGoal(query: string, phrases: string[], ga?: boolean, curren
     external: parts.some(p => p.external),
     overlaps: parts.some(p => p.overlaps),
   };
-  // An agent that names a job by its capability has read the request. What the wording also suggests is then a question
-  // for that agent. Counted as a need, "SQL queries over a year of logs" would demand a relational database as well, and
-  // searched for, "billing reads the events" would bring in the billing docs.
-  const named = phrases.some(isCapabilityId);
+  // An agent that names a job by its capability has read the request. The wording still sets the limits. What it also
+  // suggests is a question for that agent: "SQL queries over a year of logs" does not ask for a relational database, "our
+  // existing Postgres app sends mail" needs no design for the database, and "billing reads the events" is not about Billing.
+  const described = phrases.flatMap((text, i) => capabilityId(text) ? [] : roles[i]!.phrase);
+  const named = described.length < phrases.length;
   const capabilities = new Set((named ? roles : parts).flatMap(p => [...p.capabilities]));
-  const implied = new Set(dependencies(capabilities).map(d => d.capability));
-  const unconfirmed = named ? goal.capabilities.difference(capabilities.union(implied)) : new Set<string>();
+  const work = named ? { wording: described.join(". "), hints: new Map(roles.flatMap(r => [...r.hints])) } : {};
   const writes = new Set(parts.flatMap(p => [...p.writes]));
   const comparison = new Set(parts.flatMap(p => [...p.comparison]));
   const excludeImages = (omit: Set<string>) => new Set([...omit, "images", "product:images"]);
   return {
-    terms: { ...goal, ...shared, named, capabilities, unconfirmed, comparison, writes, omit: images.prohibited ? excludeImages(limits.combined) : limits.combined, imageFlow: images.combined },
+    terms: { ...goal, ...work, ...shared, named, capabilities, suggested: goal.capabilities, comparison, writes, omit: images.prohibited ? excludeImages(limits.combined) : limits.combined, imageFlow: images.combined },
     roles: roles.map(role => {
       const flow = images.role(role.imageFlow);
       const omit = limits.role(role.shell);

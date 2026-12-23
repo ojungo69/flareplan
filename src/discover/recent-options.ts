@@ -8,7 +8,7 @@ import { untrustedText, UNTRUSTED_TEXT_MAX } from "../core/output.ts";
 import { escapeRe } from "../core/redact.ts";
 import type { Action, Untrusted } from "../core/schema/actions.ts";
 import { loadCatalog } from "./catalog.ts";
-import { englishKeyword, loadLexicon, requestedText } from "./lexicon.ts";
+import { capabilityId, englishKeyword, loadLexicon, requestedText } from "./lexicon.ts";
 import type { IndexedProduct } from "./product-index.ts";
 import { goalQuery } from "./goal.ts";
 import { citeLinks, publicationLinks, publicationSlice, reviewTopics } from "./release-signals.ts";
@@ -99,9 +99,11 @@ function taskPhrases(terms: ReturnType<typeof goalQuery>) {
 function taskPatterns(terms: ReturnType<typeof goalQuery>) {
   const direct: RegExp[] = [];
   const related: RegExp[] = [];
+  // An ID stands for all the wording its capability goes by. Articles say "resize images", never "image-transformation".
+  const named = capabilityId(terms.phrase) !== undefined;
   for (const phrase of taskPhrases(terms)) {
     const pattern = new RegExp(englishKeyword(phrase.replaceAll("-", " ")).source.replaceAll(" ", "[ -]"), "i");
-    const group = pattern.test(terms.phrase) ? direct : related;
+    const group = named || pattern.test(terms.phrase) ? direct : related;
     group.push(pattern);
   }
   return { direct, related };

@@ -4,8 +4,8 @@ On 24 requests that nobody had tuned for, one design contained every expected se
 read the request alone, **14 times** when an agent described the jobs in its own words, and **22 times** when the
 agent named them by capability ID. [What happens on requests it has never seen?](#what-happens-on-requests-it-has-never-seen)
 
-FlarePlan changed what a small model recommended. It did not change what a larger one recommended, and it doubled the
-cost there. [Does it change what an agent picks?](#does-it-change-what-an-agent-picks)
+With FlarePlan, a small model named every needed service more often. A larger model did so without it, and FlarePlan
+doubled its cost. [Does it change what an agent picks?](#does-it-change-what-an-agent-picks)
 
 On December 13 the first option contained all expected product IDs on **31 of 32 known requests**,
 with and without role phrases. We used these cases during development, and the new requests show how little that says
@@ -55,26 +55,27 @@ We put the same 24 requests to Claude Code, each in a fresh session, and asked o
 what to add. The question did not mention new products or research. Every session could search the web. Some also had
 FlarePlan's skill and MCP server, and the agent decided whether to call it.
 
-| Agent | Every needed service | The 9 requests that need a recent one | Mentions the beta where one is needed | Cost of 24 requests |
-| --- | ---: | ---: | ---: | ---: |
-| Claude Haiku 5.5 alone, 3 runs | 65/72 | 20/27 | 2/9 | $0.14 |
-| with FlarePlan 0.10.1, 3 runs | 68/72 | 23/27 | 4/9 | $0.05 |
-| with the new version, 3 runs | 71/72 | 26/27 | 7/9 | $0.03 |
-| Claude Sonnet 5.6 alone, 1 run | 24/24 | 9/9 | 3/3 | $0.54 |
-| with the new version, 1 run | 24/24 | 9/9 | 3/3 | $1.09 |
+| Agent | Every needed service | The 9 requests that need a recent one | Mentions the beta in the 5 that need one | Adds a service nobody needed | Cost of 24 requests |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Claude Haiku 5.5 alone, 3 runs | 65/72 | 20/27 | 5/15 | 6/72 | $0.14 |
+| with FlarePlan 0.10.1, 3 runs | 68/72 | 23/27 | 6/15 | 5/72 | $0.05 |
+| with the new version, 3 runs | 72/72 | 27/27 | 15/15 | 1/72 | $0.04 |
+| Claude Sonnet 5.6 alone, 1 run | 24/24 | 9/9 | 4/5 | 1/24 | $0.54 |
+| with the new version, 1 run | 24/24 | 9/9 | 5/5 | 2/24 | $1.05 |
 
 Alone, the small model answered a feature rollout with KV, an event replay with Queues and a repository per customer with
-nothing at all. It rarely searched. With FlarePlan it found Flagship, K2 and Artifacts, and cost less because it no
-longer searched. Its one miss with the new version came from naming the wrong job.
+nothing at all. It rarely used the web. With FlarePlan it found Flagship, K2 and Artifacts, and cost less because it no
+longer searched.
 
-**The larger model found every service without FlarePlan.** It searched the web in half of the sessions and knew the
-rest. FlarePlan's reply and skill then only added to the bill. An earlier build of this change cost $1.69 for the same 24
-requests, before we stopped reading up on products that merely share a word with the request.
+**The larger model found every needed service without FlarePlan.** It used the web in half of the sessions and knew the
+rest. FlarePlan's reply and skill then mostly added to the bill. An earlier build of this change cost $1.69 for the same
+24 requests, before we stopped reading up on products that merely share a word with the request.
 
-All seven misses of the small model alone come from the same three requests, so do not read 65 against 71 as a general
-error rate. The two versions
-of FlarePlan are closer than the table suggests: in two of the four misses with 0.10.1 the agent never called it. Nobody
-checked the prose of the answers, and we tested one vendor's models on synthetic requests. The
+All seven misses of the small model alone come from the same three requests, so do not read 65 against 72 as a general
+error rate. The two versions of FlarePlan are closer than the table suggests: in two of the four misses with 0.10.1 the
+agent never called it. We tested three builds of the new version while it changed, and the table holds the last. The two
+before it scored 72/72 and 71/72. A mention of a beta counts even when it is about another product in the same answer.
+Nobody checked the prose of the answers, and we tested one vendor's models on synthetic requests. The
 [recorded answers](../../evals/selection/everyday-answers.json) hold the products, tools and cost of every session, and
 `pnpm eval:answers` recomputes the table.
 

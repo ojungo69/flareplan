@@ -10,12 +10,12 @@ import { designs } from "../discover/choices.ts";
 import { splitGoal } from "../discover/goal.ts";
 import { investigations, launchResearch } from "../discover/investigations.ts";
 import { indexHealth } from "../discover/listing-changes.ts";
-import { type ProductIndex, readProductIndex } from "../discover/product-index.ts";
+import { type IndexedProduct, type ProductIndex, readProductIndex } from "../discover/product-index.ts";
 import { researchProduct } from "../discover/product-research.ts";
 import { searchProducts } from "../discover/product-search.ts";
 import { profileFields, projectProfile } from "../discover/project-profile.ts";
 import { compareRoles } from "../discover/role-comparisons.ts";
-import { dependencies, distinctAdditions, matchingAdditions, openJobs, researchFocus, roleEvidence, roleSearches } from "../discover/role-search.ts";
+import { dependencies, distinctAdditions, matchingAdditions, researchFocus, roleEvidence, roleSearches } from "../discover/role-search.ts";
 import { recentOptions } from "../discover/recent-options.ts";
 import { type Command, type CommandContext, type Flags, runCommand, stateRootFor } from "./context.ts";
 import { citePages, comparisonFetcher, sourceActions } from "./products.ts";
@@ -107,15 +107,19 @@ function selectCandidates(request: Request, index: ProductIndex, health: ReturnT
   }
   const roles = new Map(options.flatMap(o => o.products.map(slug => [slug, o.id] as const)));
   const allowed = (id: string) => !terms.omit.has(id) || current.includes(id);
+  // Once the agent names its jobs, their own searches decide what matches, what is new and what is already in use.
   const ranked = terms.phrase && !terms.named ? searchProducts(index.products, terms).filter(p => allowed(p.slug)) : [];
   const top = ranked.filter(p => !options.length || terms.hints.has(p.url) || (terms.workloads.get(p.url)?.score ?? 0) >= 5
     || terms.mentions.includes(" " + p.slug + " ")).slice(0, 5).map(p => p.slug);
   // Compare additions against the entire inventory before limiting the result for the agent.
-  const fresh = ranked.filter(p => changed.has(p.slug)).slice(0, 3).map(p => p.slug);
-  const inUse = ranked.filter(p => current.includes(p.slug)).slice(0, 3).map(p => p.slug);
+  const matched = terms.named ? { fresh: searches.flatMap(s => s.new_listings ?? []), inUse: searches.flatMap(s => s.current) }
+    : { fresh: ranked.map(p => p.slug).filter(id => changed.has(id)), inUse: ranked.map(p => p.slug).filter(id => current.includes(id)) };
+  const fresh = unique(matched.fresh).slice(0, 3);
+  const inUse = unique(matched.inUse).slice(0, 3);
   const allowedCapabilities = capabilities.difference(terms.blocked);
   const required = dependencies(allowedCapabilities);
   const comparison = [...terms.comparison].filter(cap => !capabilities.has(cap));
+  const unconfirmed = terms.named ? [...terms.suggested].filter(cap => !capabilities.has(cap) && !required.some(r => r.capability === cap)) : [];
   const rolesToCheck = new Set([...allowedCapabilities, ...comparison, ...required.map(r => r.capability)]).difference(terms.blocked);
   const alternatives = loadCatalog().products.filter(p => p.capabilities.some(c => comparison.includes(c.capability))).map(p => p.id).filter(allowed);
   const matching = loadCatalog().products.filter(p => p.capabilities.some(c => allowedCapabilities.has(c.capability))
@@ -125,7 +129,7 @@ function selectCandidates(request: Request, index: ProductIndex, health: ReturnT
     ...fresh, ...searches.flatMap(s => s.candidates), ...searches.flatMap(s => distinctAdditions(s.new_listings, current))]);
   const shortlist = unique([...mustShow, ...matching.filter(id => current.includes(id)), ...top, ...matching, ...inUse])
     .slice(0, Math.max(14, mustShow.length));
-  return { options, roles, terms, shortlist, fresh, capabilities, comparison, rolesToCheck, searches };
+  return { options, roles, terms, shortlist, fresh, capabilities, comparison, unconfirmed, rolesToCheck, searches };
 }
 
 function resolveFormAssignments(inQuery: boolean, searches: ReturnType<typeof roleSearches>, actions: Action[]) {
@@ -141,6 +145,29 @@ function resolveFormAssignments(inQuery: boolean, searches: ReturnType<typeof ro
 }
 
 type Products = Awaited<ReturnType<typeof adviceEvidence>>["products"];
+
+/** Which products to read up on, and for which job: at most four with jobs to go by and two without, plus recent launches. */
+function readingList(selected: { slug: string; listing?: IndexedProduct }[], products: Products, searches: ReturnType<typeof roleSearches>,
+  terms: ReturnType<typeof selectCandidates>["terms"], launches: ReturnType<typeof launchResearch>["focus"]) {
+  const { priority, open } = researchFocus(searches, products, terms.omit, launches);
+  const wanted = (slug: string, i: number) => priority.has(slug) || (searches.length ? open.has(slug) : !products[i]!.claims.length);
+  const ordinary = new Set(selected.filter((p, i) => p.listing && wanted(p.slug, i)).slice(0, searches.length ? 4 : 2));
+  return selected.flatMap((row, i) => {
+    const { listing, slug } = row;
+    if (!listing || (!ordinary.has(row) && !launches.has(slug))) return [];
+    return [{ listing, i, focus: priority.get(slug) ?? launches.get(slug) ?? terms }];
+  });
+}
+
+/** Keywords miss needs that a reader sees at once. The agent has the request, so let it name the jobs left to a guess. */
+function askForJobs(actions: Action[], request: Request, searches: ReturnType<typeof roleSearches>) {
+  const guessed = searches.length ? searches.some(s => !s.terms.capabilities.size && !s.terms.declinedFeature) : !request.registered?.capabilities.length;
+  if (guessed) actions.push(makeAction("recommend-name-jobs", {
+    kind: "fill_requirement", actor: "agent", template: "recommend.name-jobs",
+    argv: ["recommend", "<same arguments>", "--roles", "<capability IDs>"], options: jobIds,
+    doneWhen: "each required job is named by one of these capability IDs, or the decision records that none of them describes it",
+  }));
+}
 
 function followUp(actions: Action[], request: Request, products: Products, missing: string[], blocked: ReadonlySet<string>) {
   if (request.registered?.capabilities.some(c => blocked.has(c))) actions.push(makeAction("recommend-declared-scope", {
@@ -193,14 +220,15 @@ export const recommend: Command = (argv, ctx) => runCommand(ctx, "recommend", ar
     unrecognized_products: request.current.length - current.length,
   };
   const health = indexHealth(snapshot, index);
-  const { options, roles, terms, shortlist, fresh, capabilities, comparison, rolesToCheck, searches } = selectCandidates({ ...request, current }, index, health);
+  const { options, roles, terms, shortlist, fresh, capabilities, comparison, unconfirmed, rolesToCheck, searches } = selectCandidates({ ...request, current }, index, health);
+  const subject = terms.named ? "" : terms.phrase;
   const topics = unique(options.flatMap(option => {
     if (option.id === "managed-tables") return ["basin-pipelines", "basin-catalog"];
     if (option.id === "analytical-storage" || option.id === "custom-index") return option.products.slice(0, 1);
     return option.products;
   })).slice(0, 8);
   if (!topics.length) topics.push(...index.products.filter(p => terms.hints.has(p.url)).slice(0, 8).map(p => p.slug));
-  const news = offline ? null : await recentOptions(fetcher, index.products, terms.named ? "" : terms.phrase, {
+  const news = offline ? null : await recentOptions(fetcher, index.products, subject, {
     archive, current, shortlist, topics, roles: searches.map(row => row.terms.phrase),
   });
   const actions = [...sourceActions(index), ...news?.actions ?? []];
@@ -213,16 +241,7 @@ export const recommend: Command = (argv, ctx) => runCommand(ctx, "recommend", ar
     .filter(id => !shortlist.includes(id) && !terms.omit.has(id)).slice(0, 2);
   const selected = [...shortlist, ...extra].map(slug => ({ slug, listing: index.products.find(p => p.slug === slug), role: roles.get(slug) }));
   const { products, facts, unresolved } = await adviceEvidence(selected, rolesToCheck, plans, { fetcher, now, offline, blocked: terms.blocked }, untrusted);
-  const priority = researchFocus(searches, launch.focus);
-  // Once a job has a reviewed product, its other candidates share a word with it at most. Read those only for an open job.
-  const open = new Set(openJobs(searches, products).flatMap(s => s.candidates));
-  const unread = (slug: string, i: number) => searches.length ? open.has(slug) : !products[i]!.claims.length;
-  const ordinary = new Set(selected.filter((p, i) => p.listing && (priority.has(p.slug) || unread(p.slug, i))).slice(0, searches.length ? 4 : 2));
-  const targets = selected.flatMap((row, i) => {
-    const { listing, slug } = row;
-    if (!listing || (!ordinary.has(row) && !launch.focus.has(slug))) return [];
-    return [{ listing, i, focus: priority.get(slug) ?? launch.focus.get(slug) ?? terms }];
-  });
+  const targets = readingList(selected, products, searches, terms, launch.focus);
   const pages = offline ? [] : await Promise.all(targets.map(async ({ listing, i, focus }) => ({
     slug: listing.slug, i, reading: await researchProduct(fetcher, listing, index, focus, now),
   })));
@@ -263,22 +282,14 @@ export const recommend: Command = (argv, ctx) => runCommand(ctx, "recommend", ar
     argv: ["products", "search", "--query", "<one missing capability>", "--updates"],
     doneWhen: "each requested role has primary evidence for at least one option or a documented reason to continue outside the current index",
   }));
-  // Keywords miss needs that a reader sees at once. The agent has the request, so let it name the jobs left to a guess.
-  const guessed = searches.length ? searches.some(s => !s.terms.capabilities.size && !s.terms.declinedFeature) : !request.registered?.capabilities.length;
-  if (guessed) {
-    actions.push(makeAction("recommend-name-jobs", {
-      kind: "fill_requirement", actor: "agent", template: "recommend.name-jobs",
-      argv: ["recommend", "--query", "<same goal and constraints>", "--roles", "<capability IDs>"], options: jobIds,
-      doneWhen: "each required job is named by one of these capability IDs, or the decision records that none of them describes it",
-    }));
-  }
+  askForJobs(actions, request, searches);
   const formAssignments = resolveFormAssignments(terms.formConflict, searches, actions);
   followUp(actions, request, products, unresolved, terms.blocked);
   const result = {
     profile, excluded_signals: terms.excluded, ga_requested: terms.ga, basis: offline ? "snapshot" : "online", checked_at: offline ? null : now,
     declared_capabilities: request.registered?.capabilities ?? [], inferred_capabilities: [...terms.capabilities],
     ...(comparison.length ? { comparison_only_capabilities: comparison } : {}),
-    ...(terms.unconfirmed.size ? { unconfirmed_capabilities: [...terms.unconfirmed] } : {}),
+    ...(unconfirmed.length ? { unconfirmed_capabilities: unconfirmed } : {}),
     ...formAssignments,
     inventory_size: index.products.length, indexes: health.sources,
     ...alternatives, role_searches,
@@ -293,6 +304,6 @@ export const recommend: Command = (argv, ctx) => runCommand(ctx, "recommend", ar
     leads: unique(checks.flatMap(c => c.product ? [c.product] : [])), unrecognized: profile.unrecognized_products,
     partial: profile.project?.partial, ja: flags.lang === "ja",
     sources: result.emerging.sources, indexes: health.sources.filter(s => s.needs_review).map(s => s.source),
-    missing: unresolved.length,
+    missing: unresolved.length, unconfirmed,
   }) };
 });

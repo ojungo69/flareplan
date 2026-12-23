@@ -1,11 +1,12 @@
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import { mkdtemp, rm } from "node:fs/promises";
+import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { main } from "../../src/cli.ts";
 import { Envelope } from "../../src/core/schema/actions.ts";
 import { loadCatalog } from "../../src/discover/catalog.ts";
 import { splitGoal } from "../../src/discover/goal.ts";
+import { guessCapabilities } from "../../src/discover/lexicon.ts";
 
 let dir: string;
 beforeEach(async () => {
@@ -26,9 +27,9 @@ interface Advice {
   role_searches: { candidates: string[]; supported_by: string[]; inferred_capabilities: string[]; researched: string | null }[];
 }
 const denied = async (): Promise<never> => { throw new Error("offline"); };
-async function recommend(query: string, roles: string[] = [], current: string[] = []) {
+async function recommend(query: string | string[], roles: string[] = [], current: string[] = []) {
   let raw = "";
-  await main(["recommend", "--json", "--offline", "--query", query, ...(roles.length ? ["--roles", roles.join(",")] : []),
+  await main(["recommend", "--json", "--offline", ...(typeof query === "string" ? ["--query", query] : query), ...(roles.length ? ["--roles", roles.join(",")] : []),
     ...(current.length ? ["--current", current.join(",")] : [])],
   { cwd: dir, now: "2026-12-23T00:00:00.000Z", exec: denied, fetcher: denied, stdout: chunk => { raw += chunk; } });
   const env = Envelope.parse(JSON.parse(raw));
@@ -38,16 +39,39 @@ async function recommend(query: string, roles: string[] = [], current: string[] 
 const { capabilities, products } = loadCatalog();
 const jobs = capabilities.map(c => c.id).filter(id => id !== "web-search-routing");
 const goal = "Build the service we described.";
-const read = (id: string) => [...splitGoal(goal, [id]).roles[0]!.capabilities];
+const every = capabilities.map(c => c.id);
 
-it.each(jobs.filter(id => id !== "isolated-linux-commands"))("takes %s as a job and reads nothing else into it", id => {
-  expect(read(id)).toEqual([id]);
-  expect(read(id.replaceAll("-", " "))).toContain(id);
+it.each(every)("takes %s as the job it names and reads nothing else into it", id => {
+  expect([...splitGoal(goal, [id]).roles[0]!.capabilities]).toEqual([id]);
 });
 
-it("reads the two IDs that stand for more than themselves the way the goal's wording is read", () => {
-  expect(read("isolated-linux-commands").toSorted()).toEqual(["isolated-code-execution", "isolated-linux-commands"]);
-  expect(read("web-search-routing")).toEqual(["public-web-search"]);
+it.each(every)("does not let a role bring back %s once the request has refused it by that ID", id => {
+  for (const refusal of [`Do not use ${id}.`, `${id} is not needed.`, `${id}は使わない。`]) {
+    const { terms, roles } = splitGoal(goal + " " + refusal, [id, "object-storage"]);
+    const others = id === "object-storage" ? [] : ["object-storage"];
+    expect([...terms.capabilities], refusal).toEqual(others);
+    expect(roles[0], refusal).toMatchObject({ capabilities: new Set(), declinedFeature: true });
+  }
+});
+
+it.each([
+  ["No web search.", "public-web-search"], ["Do not send emails.", "transactional-email"], ["録画は不要。", "video-storage"],
+  ["No image resizing.", "image-transformation"], ["No object expiration.", "object-lifecycle"], ["Do not use video streaming.", "video-streaming"],
+])("applies a refusal in words to a job named by its ID: %s", (refusal, id) => {
+  expect([...splitGoal(goal + " " + refusal, [id, "key-value"]).terms.capabilities]).toEqual(["key-value"]);
+});
+
+it("keeps the SQL job open when the request only refuses one database", () => {
+  const { terms, roles } = splitGoal("Do not run SQL queries on D1.", ["sql-relational"]);
+  expect([...roles[0]!.capabilities]).toEqual(["sql-relational"]);
+  expect(terms.blocked).toContain("sql-relational");
+});
+
+it("reads an ID in a sentence as words, and a job in plain words as a description", async () => {
+  expect(guessCapabilities("We settled on single winner for now. See signed-object-upload.")).toEqual([]);
+  const { advice } = await recommend("Keep files. Visitors need a waiting room.", ["object storage"]);
+  expect(advice.inferred_capabilities.toSorted()).toEqual(["object-storage", "visitor-admission"]);
+  expect(advice).not.toHaveProperty("unconfirmed_capabilities");
 });
 
 it.each(jobs)("starts the search for %s with a product reviewed for it", async id => {
@@ -118,4 +142,36 @@ it("still applies a refusal in the request to a job the agent named", async () =
   const { advice } = await recommend("Find the answer in our own handbook. Do not search the public web.", ["managed-retrieval", "public-web-search"]);
   expect(advice.options.flatMap(o => o.products)).not.toContain("web-search");
   expect(advice.role_searches[1]!.supported_by).toEqual([]);
+});
+
+it.each([
+  ["Keep files in object storage. Visitors need a waiting room.", "object-storage", ["r2"], "visitor-admission"],
+  ["Our existing Postgres app needs to send transactional email.", "transactional-email", ["email-service"], "external-db-acceleration"],
+  ["We already use feature flags. Export pages as PDFs.", "browser-page-export", ["browser-run"], "feature-rollout"],
+])("offers a design for the job the agent named and none for the rest of the wording: %s", async (text, id, products, other) => {
+  const { advice } = await recommend(text, [id]);
+  expect(advice.options.map(o => o.products)).toEqual([products]);
+  expect(advice.unconfirmed_capabilities).toEqual([other]);
+});
+
+it("still lets the wording limit a job named by its ID", async () => {
+  const { advice } = await recommend("Bookings live in our existing Postgres database.", ["single-winner"]);
+  expect(advice.options.map(o => o.id)).toContain("existing-authority");
+  expect(advice.options.flatMap(o => o.products)).not.toContain("durable-objects");
+});
+
+it("keeps a separate cache when only the database needs strong consistency", async () => {
+  const { advice } = await recommend("Keep KV as a separate cache. D1 reads require strong consistency.", ["key-value", "strong-consistency"], ["kv"]);
+  expect(advice.role_searches[0]).toMatchObject({ supported_by: ["kv"] });
+});
+
+it("does not call a recorded requirement unconfirmed", async () => {
+  const inputs = join(dir, ".flareplan", "inputs", "requirements");
+  await mkdir(inputs, { recursive: true });
+  await writeFile(join(inputs, "files.yaml"), JSON.stringify({
+    key: "files", title: "Files", statement: "Keep uploads in object storage. Visitors need a waiting room.", capabilities: ["object-storage"], priority: "must", semantics: {},
+  }));
+  const { env, advice } = await recommend(["--requirement", "REQ-files"], ["transactional-email"]);
+  expect(env.errors).toEqual([]);
+  expect(advice).toMatchObject({ declared_capabilities: ["object-storage"], unconfirmed_capabilities: ["visitor-admission"] });
 });

@@ -36,11 +36,13 @@ function rankRole(terms: ReturnType<typeof goalQuery>, directory: ProductIndex, 
   if (!terms.phrase) return [];
   // Several matching terms in a new official listing can outweigh a product reviewed for the job. In a listing that
   // was there at the review, the same words are a coincidence: Durable Objects describes itself with "object storage".
-  return searchProducts(directory.products, terms)
+  const rows = searchProducts(directory.products, terms)
     .filter(p => !terms.omit.has(p.slug))
     .map(p => ({ id: p.slug, matched: supportedCandidate(terms, p.url),
-      direct: Math.max(1, ...p.listings.map(l => relevance(l.name + " " + l.description, terms))) }))
-    .toSorted((a, b) => Number(!added.has(a.id) && !a.matched) - Number(!added.has(b.id) && !b.matched) || b.direct - a.direct);
+      direct: Math.max(1, ...p.listings.map(l => relevance(l.name + " " + l.description, terms))) }));
+  const reviewed = rows.some(p => p.matched);
+  const coincidence = (p: typeof rows[number]) => Number(reviewed && !p.matched && !added.has(p.id));
+  return rows.toSorted((a, b) => coincidence(a) - coincidence(b) || b.direct - a.direct);
 }
 
 /** Search each need independently, before applying any combined-query limits. Input text stays local. */
@@ -60,18 +62,24 @@ export function roleSearches(roles: ReturnType<typeof goalQuery>[], directory: P
 type RoleSearches = ReturnType<typeof roleSearches>;
 type Products = Awaited<ReturnType<typeof adviceEvidence>>["products"];
 
-/** Preserve all jobs for a shared product in a single bounded documentation read. */
-export function researchFocus(roles: RoleSearches, extra: Map<string, { phrase: string }>) {
+/**
+ * Preserve all jobs for a shared product in a single bounded documentation read. Read the product reviewed for a job. The
+ * other candidates share a word with it at most, so they are worth a read only while the job has no such product.
+ */
+export function researchFocus(roles: RoleSearches, products: Products, omit: Set<string>, extra: Map<string, { phrase: string }>) {
   const targets = new Map<string, string[]>();
-  for (const { candidates, terms } of roles) {
-    const first = candidates[0];
-    if (first) targets.set(first, [...(targets.get(first) ?? []), terms.phrase]);
+  const open = new Set<string>();
+  for (const role of roles) {
+    const [reviewed] = supporters(role, products, omit);
+    const first = reviewed ?? role.candidates[0];
+    if (first) targets.set(first, [...(targets.get(first) ?? []), role.terms.phrase]);
+    if (!reviewed) for (const id of role.candidates) open.add(id);
   }
   for (const [slug, focus] of extra) {
     const primary = targets.get(slug);
     if (primary && !primary.includes(focus.phrase)) primary.push(focus.phrase);
   }
-  return new Map([...targets].map(([slug, phrases]) => [slug, goalQuery(phrases.join(". "))]));
+  return { priority: new Map([...targets].map(([slug, phrases]) => [slug, goalQuery(phrases.join(". "))])), open };
 }
 
 export function supportsRole(products: Products, id: string, capability: string) {
@@ -79,20 +87,20 @@ export function supportsRole(products: Products, id: string, capability: string)
     c.capability === capability && c.kind === "capability" && c.basis !== "unverified");
 }
 
-/** Jobs without a candidate reviewed for any capability they need. */
-export const openJobs = (roles: RoleSearches, products: Products) => roles.filter(({ candidates, terms }) =>
-  !candidates.some(id => [...terms.capabilities].some(cap => supportsRole(products, id, cap))));
+/** Candidates reviewed for everything a job asks for, once what they cannot run without is available too. */
+function supporters({ candidates, terms }: RoleSearches[number], products: Products, omit: Set<string>) {
+  const available = dependencies(terms.capabilities).every(r => !omit.has(r.product) && supportsRole(products, r.product, r.capability));
+  const primary = primaryCapabilities(terms.capabilities);
+  if (terms.formConflict || !available || !primary.length) return [];
+  return candidates.filter(id => primary.every(cap => supportsRole(products, id, cap)));
+}
 
 export function roleEvidence(roles: RoleSearches, products: Products, researched: string[], omit: Set<string>) {
-  return roles.map(({ terms, ...row }) => {
-    const inferred_capabilities = [...terms.capabilities];
-    const requires = dependencies(terms.capabilities);
-    const available = requires.every(r => !omit.has(r.product) && supportsRole(products, r.product, r.capability));
-    const primary = primaryCapabilities(terms.capabilities);
-    const supported_by = row.candidates.filter(id => !terms.formConflict && available && primary.length &&
-      primary.every(cap => supportsRole(products, id, cap)));
+  return roles.map(role => {
+    const { terms, ...row } = role;
     return { ...row, new_listings: row.new_listings?.slice(0, 2) ?? null,
-      inferred_capabilities, supported_by, required_products: [...new Set(requires.map(r => r.product))],
+      inferred_capabilities: [...terms.capabilities], supported_by: supporters(role, products, omit),
+      required_products: [...new Set(dependencies(terms.capabilities).map(r => r.product))],
       researched: row.candidates.find(id => researched.includes(id)) ?? null };
   });
 }

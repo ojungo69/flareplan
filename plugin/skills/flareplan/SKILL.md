@@ -28,13 +28,14 @@ already confirmed in authorized project context. Omit private identifiers, file 
 For CLI use, the equivalent is `flareplan recommend --query "<goal>" --archive --json`.
 
 Keep the original `query` and ALSO name each required job in `roles`, up to four. You understand the request. The tool
-only matches its wording, and everyday wording often matches nothing. Use a capability ID from the tool's schema when
-one fits: "send the receipt after checkout" is `transactional-email`. Describe any other job in a short,
+only matches its wording, and everyday wording often matches nothing. Use a capability ID when one fits, exactly as the
+tool's schema lists it: "send the receipt after checkout" is `transactional-email`. Describe any other job in a short,
 product-neutral English phrase. Never turn a rejected approach into a role or add optional jobs as requirements.
 In the CLI, use `--roles "object-storage,image-transformation"`. When you named no job or one was not recognized,
 the `recommend.name-jobs` Action lists the IDs. Call again with the right ones before you compare designs.
-`unconfirmed_capabilities` holds what the wording suggests beyond the jobs you named. Add a role only if the request
-needs it. The tool searches each job separately. Read
+Once you name a job by its ID, the roles decide what is needed and the wording only sets limits, such as a refused
+service or an existing database. `unconfirmed_capabilities` holds what the wording also suggests. Add a role only if the
+request needs it. The tool searches each job separately. Read
 `role_searches` by zero-based input index. Distinguish listing candidates, products with a cited capability
 (`supported_by`), necessary dependencies (`required_products`) and the document lookup (`researched`).
 A lookup can return no usable passage. Once a job has a reviewed product, its other candidates are listed but not

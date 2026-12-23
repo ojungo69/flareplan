@@ -72,6 +72,16 @@ it("shows open work in Japanese and leaves the unresolved state visible with --a
   expect(text).not.toContain("匿名の固有業務テスト");
 });
 
+it("prints the capability IDs an agent can name its jobs with, and what the wording suggested beyond the jobs named", async () => {
+  const goal = ["--query", "Keep files in object storage. Visitors need a waiting room."];
+  const asked = await run(...goal);
+  expect(asked.text).toMatch(/Capability IDs for --roles {2}.*\bobject-storage, .*\bvisitor-admission\b/);
+  expect(asked.text).not.toContain("Suggested by the wording");
+  const { text } = await run(...goal, "--roles", "object-storage");
+  expect(text).toMatch(/Suggested by the wording, not compared {2}visitor-admission$/m);
+  expect(text).not.toContain("Capability IDs for --roles");
+});
+
 it("keeps normal CLI error rendering for invalid inputs", async () => {
   const { text, exit } = await run("--query", "Read an object", "--workers-plan", "invalid");
   expect(exit).not.toBe(0);

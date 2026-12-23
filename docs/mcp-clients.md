@@ -376,11 +376,12 @@ Call `flareplan_recommend` with a goal. On an unpinned server, omit `project` an
 ```
 
 For multiple jobs, add one to four entries in `roles`, each up to 120 characters and without commas. Use a short,
-product-neutral phrase. From version 0.11.0, prefer a capability ID when the tool's schema lists one that fits, such as
-`object-storage`. The agent has read the request, and the tool only matches its wording:
+product-neutral phrase. Versions after 0.10.1 also take a capability ID, exactly as the tool's schema lists it, such as
+`object-storage`. Prefer it when one fits. The agent has read the request, and the tool only matches its wording:
 [on 24 everyday requests](eval/service-selection.md#what-happens-on-requests-it-has-never-seen) IDs found every expected
-service in one design 22 times, phrases 14 times and the request alone 4 times. When you name no job or one is not
-recognized, the `recommend.name-jobs` Action returns the list of IDs.
+service in one design 22 times, phrases 14 times and the request alone 4 times. With an ID among the roles, the roles
+decide what is needed. The wording of `query` still sets limits, such as a refused service or an existing database. When
+you name no job or one is not recognized, the `recommend.name-jobs` Action returns the list of IDs.
 Keep optional improvements out of the required roles. The CLI uses a comma-separated value such as
 `--roles "object creation notifications,SQL database"`. This surfaces the queue dependency between an R2
 notification and a downstream write. Check delivery retries, duplicate handling and SQL consistency separately.
@@ -542,10 +543,11 @@ a plan entitlement or the stage of the specific feature.
 
 The advice tool considers the most recent 50 Wrangler release entries, the Blog and Developer Changelog
 windows. It normally shows up to two matches per source, with up to four for distinct direct role
-matches. It searches the original goal and each job separately.
+matches. It searches the original goal and each job separately. Once a job is named by its ID, it searches the jobs only.
 In `emerging.leads`, `role_indexes` lists the jobs that matched the visible title or excerpt, starting at zero.
 The subset `direct_role_indexes` identifies jobs whose own technical terms appeared there. A word variant
-or adjacent pair can match. Other jobs may have matched through a related term or translation. Check the
+or adjacent pair can match. For a job named by its ID, any phrase the vocabulary lists for that capability counts, so a
+general phrase can match an unrelated article. Other jobs may have matched through a related term or translation. Check the
 excerpt for scope and verify the feature in current documentation. The second slot favors a job missing from the first. An empty `product_ids` can mean a service is still
 unlisted or a name is ambiguous. Read the article before attributing a feature to a product.
 Archive runs look for relevant product names and job phrases in official sitemap URLs.
@@ -576,7 +578,7 @@ name to the displayed tool name. Searching with `{"query":"object storage"}` ret
 and their product identifiers. To compare those two products directly, pass
 `{"products":["r2","kv"],"query":"serving image files"}` to `flareplan_compare`. Product names and
 quotes carry references such as `name_ref` and `quote_ref`. Match a reference to `untrusted[].source`
-to read the original text, then check its source and date. From version 0.11.0 these names are short (`t1`, `t2` …),
+to read the original text, then check its source and date. After version 0.10.1 these names are short (`t1`, `t2` …),
 and a text that several fields cite is listed once. A directory entry or a keyword match
 is a lead for research. An `unknown` needs the evidence described by its Action.
 

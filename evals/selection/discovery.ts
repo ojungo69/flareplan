@@ -61,6 +61,7 @@ export function loadStudy(transfer: boolean, withRoles: boolean) {
 export function loadEveryday(jobs?: "described" | "named") {
   const read = (file: string) => JSON.parse(readFileSync(new URL(file, import.meta.url), "utf8"));
   const cases = z.array(sample).length(24).parse(read("everyday.json"));
+  assert.equal(new Set(cases.map(c => c.id)).size, cases.length);
   const jobLists = z.record(word, z.array(word).min(1).max(4));
   const roles = jobs ? z.object({ described: jobLists, named: jobLists }).parse(read("everyday-roles.json"))[jobs] : null;
   if (roles) assert.deepEqual(new Set(Object.keys(roles)), new Set(cases.map(c => c.id)));

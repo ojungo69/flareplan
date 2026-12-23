@@ -337,7 +337,7 @@ function edge({ has }: Need): Design[] {
 
 export function designs(terms: ReturnType<typeof goalQuery>, current: string[], req?: RequirementInput) {
   const capabilities = new Set([...terms.capabilities, ...req?.capabilities ?? []]).difference(terms.blocked);
-  const text = requestedText(terms.phrase).t;
+  const text = requestedText(terms.wording).t;
   const need = {
     text, current, imageFlow: terms.imageFlow, suppliedVectors: terms.suppliedVectors, shell: terms.shell,
     omit: terms.omit, blocked: terms.blocked, writes: terms.writes, semantics: req?.semantics,
@@ -352,7 +352,8 @@ export function designs(terms: ReturnType<typeof goalQuery>, current: string[], 
     if (needed.some(id => terms.omit.has(id))) continue;
     if (!p.capabilities.some(c => capabilities.has(c.capability))) continue;
     candidates.push(design("single-service", [p.id, ...needed], "The documented conditions for the requested capability apply.",
-      "Evaluate the service alone before adding dependencies.", "Check the cited conditions and the project's limits.", "A hard requirement remains uncovered."));
+      needed.length ? "Evaluate the service together with the products it cannot run without." : "Evaluate the service alone before adding dependencies.",
+      "Check the cited conditions and the project's limits.", "A hard requirement remains uncovered."));
   }
   return candidates.slice(0, 6);
 }

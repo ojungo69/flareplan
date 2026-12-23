@@ -25,8 +25,6 @@ interface Excerpt {
   requested: string;
   text: string;
   heading: string;
-  url: string;
-  fetched_at: string;
   score: number;
 }
 
@@ -150,7 +148,7 @@ function recordCondition(hits: Condition[], page: PageRead, text: string, headin
   const topics = reviewTopics("", text);
   if (!topics.some(t => !hits.some(hit => hit.topics.includes(t)))) return;
   if (!shownAsIs(text) || !isShareableSourceText(text)) return;
-  hits.push({ requested: page.requested, url: page.url, fetched_at: page.fetched_at, heading, text, topics, score: 0 });
+  hits.push({ requested: page.requested, heading, text, topics, score: 0 });
 }
 
 function excerpts(page: PageRead, query: LocalQuery, conditions?: Condition[]): Excerpt[] {
@@ -170,7 +168,7 @@ function excerpts(page: PageRead, query: LocalQuery, conditions?: Condition[]): 
     const score = excerptScore(text, heading, query, marketed);
     if (score === null) continue;
     const quote = quoteWindow(text, query);
-    if (quote) out.push({ requested: page.requested, text: quote, heading, url: page.url, fetched_at: page.fetched_at, score });
+    if (quote) out.push({ requested: page.requested, text: quote, heading, score });
   }
   return out;
 }

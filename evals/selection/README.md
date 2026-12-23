@@ -90,7 +90,8 @@ definition in 0.10.1, which asks for short phrases. `named` comes from the one t
 
 [everyday-answers.json](everyday-answers.json) records 264 Claude Code sessions, one per request and run, on
 December 23. Each started in an empty folder without user settings, with `claude -p`, the built-in WebSearch and WebFetch
-and, in the FlarePlan runs, the skill and the MCP server from the checkout. The prompt was the request followed by:
+and, in the FlarePlan runs, the skill and the MCP server of version 0.10.1 or of this change. The prompt was the request
+followed by:
 
 > Which Cloudflare services should I use for this? I already use: Workers.
 > Answer with JSON only: {"use": [official names of the products that do the job, including ones I already have],
