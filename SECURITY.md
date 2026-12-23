@@ -1,7 +1,9 @@
 # Security policy
 
-FlarePlan is text that coding agents follow. It runs no program, opens no connection and reads no account. It asks an
-agent to write notes into your project and to look things up in Cloudflare's public documentation.
+FlarePlan is text that coding agents follow. It runs no program and opens no connection. It asks an agent to write notes
+into your project, to look things up in Cloudflare's public documentation, and to say when each unattended job last
+succeeded. For that the agent may look at the run history of your jobs, with the access that you gave it. The skill tells it
+to ask before it reads your Cloudflare account.
 
 ## Reporting a vulnerability
 

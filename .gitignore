@@ -1,4 +1,9 @@
 .claude/worktrees/
+.DS_Store
+# Left by the program that this repository held up to version 0.10.1.
+node_modules/
+dist/
+coverage/
 .flareplan/
 /.local-plugins/
 /.local-plugins-*/

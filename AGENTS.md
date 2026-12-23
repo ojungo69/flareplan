@@ -29,7 +29,8 @@ root (it is local only), read it first: it says who leads the work and what come
 
 - Before every commit: `node --test`. It needs Node.js 22 or later and no installation.
 - A sentence enters the paragraph or the skill only if a measurement or an observed event supports it. Write it down in
-  `docs/evidence.md`. A sentence that measurements no longer support goes.
+  `docs/evidence.md`. A sentence that measurements no longer support goes. A sentence that protects consent or safety may
+  stand without a number; `docs/evidence.md` then lists it as not measured.
 - After a change of wording in the paragraph, measure the wording again before you claim the old numbers for it.
 - Test first: a fix comes with a test that fails without it.
 - Never weaken a test that asserts unknown, incomplete or refused behaviour to make it pass.
@@ -53,8 +54,8 @@ root (it is local only), read it first: it says who leads the work and what come
 ## Design decisions
 
 - The owner has delegated product decisions to the lead agent named in `HANDOFF.md` (agy from 2026-12-07, Claude Code
-  from 2026-12-10 and Codex from 2026-12-11). Before changing the product's contract (envelope fields, error codes,
-  exit codes, Action kinds, rule semantics), write the options, their trade-offs, the decision and its reasons in
+  from 2026-12-10 and Codex from 2026-12-11). Before changing the product's contract (what the paragraph or the
+  skill asks of an agent, or lets it change), write the options, their trade-offs, the decision and its reasons in
   Japanese under `docs/superpowers/specs/`, then implement it.
 - The honesty rules and the boundaries above are not delegated: propose a change to them to the owner, in Japanese,
   and wait for the answer.

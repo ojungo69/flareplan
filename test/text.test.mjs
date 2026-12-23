@@ -8,9 +8,10 @@ import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 
 const root = join(dirname(fileURLToPath(import.meta.url)), "..");
-const read = path => readFileSync(join(root, path), "utf8");
+const read = path => readFileSync(join(root, path), "utf8").replaceAll("\r\n", "\n");
 const json = path => JSON.parse(read(path));
-const files = execFileSync("git", ["ls-files", "-co", "--exclude-standard"], { cwd: root, encoding: "utf8" }).split("\n").filter(f => f && existsSync(join(root, f)));
+// -z: without it Git quotes names that are not ASCII, and such a file would escape every test.
+const files = execFileSync("git", ["ls-files", "-z", "-co", "--exclude-standard"], { cwd: root, encoding: "utf8" }).split("\0").filter(f => f && existsSync(join(root, f)));
 const skill = "plugin/skills/flareplan";
 const paragraph = { en: read(`${skill}/paragraph.en.md`).trim(), ja: read(`${skill}/paragraph.ja.md`).trim() };
 const version = json("plugin/plugin.json").version;
@@ -21,6 +22,8 @@ test("the plugin holds text, manifests and the logo, and nothing that runs", () 
     `${skill}/SKILL.md`, `${skill}/paragraph.en.md`, `${skill}/paragraph.ja.md`,
   ]);
   for (const f of files.filter(f => /plugin\.json$|marketplace\.json$/.test(f))) assert.doesNotMatch(read(f), /mcpServers|"hooks"|"command"|nodejs\.org|"network"/, f);
+  // Claude Code runs hooks from the head of a skill and commands written as !`…` in its text.
+  assert.doesNotMatch(read(`${skill}/SKILL.md`), /^(?:hooks|allowed-tools):|!`/m);
 });
 
 test("every manifest, both READMEs and the changelog name the same version", () => {
@@ -30,21 +33,23 @@ test("every manifest, both READMEs and the changelog name the same version", () 
   assert.equal(omp.version, version);
   assert.equal(omp.source.ref, `v${version}`);
   for (const f of ["README.md", "README.ja.md"]) {
-    const named = [...read(f).matchAll(/flareplan(?:\.git#|@|\/tree\/|\/)v(\d+\.\d+\.\d+)/g)].map(m => m[1]);
-    assert.ok(named.length >= 5, `${f} names ${named.length} versions`);
-    assert.deepEqual([...new Set(named)], [version], f);
+    const commands = [...read(f).matchAll(/```sh\n([\s\S]*?)```/g)].map(m => m[1]).join("");
+    const named = [...commands.matchAll(/\bv(\d[^\s'"#/]*)/g)].map(m => m[1]);
+    assert.deepEqual(named, Array(5).fill(version), `${f}: one version in each of the five install commands`);
   }
-  assert.match(read("CHANGELOG.md"), new RegExp(`^## \\[?${version.replaceAll(".", "\\.")}`, "m"));
+  assert.ok(read("CHANGELOG.md").split("\n").some(line => line.startsWith(`## [${version}] - 2`)), "an entry in the changelog");
 });
 
 test("both languages of the paragraph have the same parts", () => {
-  for (const [language, text] of Object.entries(paragraph)) {
-    assert.equal(text.split("\n\n").length, 3, `${language}: heading and two parts`);
+  const sentences = { en: /[.?](?=\s|$)/g, ja: /。/g }, days = { en: "30 days ahead", ja: "30 日後" };
+  const count = Object.fromEntries(Object.entries(paragraph).map(([language, text]) => {
     assert.equal(text.split("YYYY-MM-DD").length, 2, `${language}: one day to fill in`);
-    assert.match(text, /^## .*Cloudflare/, language);
-    assert.match(text, /docs\/decisions/, language);
-    assert.match(text, /30/, language);
-  }
+    assert.match(text, /^## Cloudflare/, language);
+    assert.ok(text.includes(days[language]), `${language}: the next check in 30 days`);
+    return [language, text.split("\n\n").slice(1).map(part => part.match(sentences[language])?.length)];
+  }));
+  assert.equal(count.en.length, 2, "a heading and two parts");
+  assert.deepEqual(count.en, count.ja, "as many sentences in each part");
 });
 
 test("the READMEs show the paragraph word for word, for people who add it by hand", () => {
@@ -62,11 +67,17 @@ test("the skill is named, described and links to files that exist", () => {
   for (const link of links) assert.ok(existsSync(join(root, skill, link)), link);
 });
 
-test("no file holds a home path, an account ID or a token", () => {
-  for (const f of files.filter(f => /\.(?:md|json|ya?ml|mjs)$/.test(f) && f !== "test/text.test.mjs" && !f.startsWith("docs/superpowers/"))) {
-    const text = read(f);
-    assert.doesNotMatch(text, /\/(?:Users|home)\/[a-z][\w.-]+/, f);
-    assert.doesNotMatch(text, /(?<![0-9a-zA-Z])[0-9a-f]{32}(?![0-9a-zA-Z])/, f);
-    assert.doesNotMatch(text, /(?:gh[pousr]_|sk-ant-|cfut_|cfat_)[A-Za-z0-9_-]{16,}/, f);
-  }
+test("no file holds a home path, an account ID, a token or an email address", () => {
+  const invented = new Set(["/Users/a", "/Users/alice", "/Users/x", "00000000000000000000000000000001"]);
+  const secret = [
+    /\/(?:Users|home)\/[A-Za-z][\w.-]*/g,
+    /(?<![0-9a-zA-Z])[0-9a-f]{32}(?![0-9a-zA-Z])/g,
+    /(?:gh[pousr]_|github_pat_|sk-ant-|cfut_|cfat_)[A-Za-z0-9_-]{16,}/g,
+    /(?<![\w.+-])(?!noreply@)[\w.+-]+@(?!example\.|users\.noreply\.github\.com)(?:[\w-]+\.)+(?!example\b)[a-z]{2,}\b/gi,
+  ];
+  const found = [];
+  for (const f of files.filter(f => !f.endsWith(".png"))) read(f).split("\n").forEach((line, i) => {
+    if (secret.some(pattern => [...line.matchAll(pattern)].some(m => !invented.has(m[0])))) found.push(`${f}:${i + 1}`);
+  });
+  assert.deepEqual(found, [], "the places, without what stands there");
 });

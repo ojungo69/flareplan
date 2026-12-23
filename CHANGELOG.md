@@ -13,8 +13,9 @@ FlarePlan starts over as text. See [what was measured](docs/evidence.md).
 ### Added
 
 - One text for a project's `AGENTS.md`. Once the day in its heading has passed, agents offer a check: which recorded
-  reasons are no longer true, what Cloudflare has released since, and which job could stop unheard. Agents also finish a
-  job that runs without a person only when a failure and a stop both reach a person.
+  reasons are no longer true, what Cloudflare has released since, and which job could stop unheard. The text also tells
+  agents that a job without a person is finished only when a failure and a stop both reach a person, and to say so if
+  they do not build that.
 - A skill that adds the text to a project, writes notes for the decisions the project already holds, and says which
   reasons no longer hold.
 
@@ -22,10 +23,11 @@ FlarePlan starts over as text. See [what was measured](docs/evidence.md).
 
 - The local server with `flareplan_recommend`, `flareplan_products` and `flareplan_compare`, the command line, the product
   catalog, the project and account readers, the rules and the hooks. With Cloudflare's own tools, current coding agents
-  choose as well without them. In one test the product cards made the answers worse.
+  choose as well without them. In one test the product cards did not help.
 
-Installed copies of 0.10.1 keep working: its tag and its release files stay. An installation that follows the default
-branch loses the three tools with this version. Nothing reads the records in `.flareplan/` any more. Ask your agent to take
+An installation of 0.10.1 that names its tag keeps working: the tag and its release files stay. An installation that
+follows the default branch loses the three tools with this version. Remove the old version before you install this one, as
+[the README](README.md#coming-from-version-010) says. Nothing reads the records in `.flareplan/` any more. Ask your agent to take
 over the decisions in them before you delete the folder.
 
 ## [0.10.1] - 2026-12-14

@@ -7,13 +7,15 @@ behind the README, the method, and the limits. All sessions ran on December 23 a
 
 - **Agents.** Claude Code 2.1.357 with Opus 5.6, Sonnet 5.6 and Haiku 5.5, and Codex with `gpt-6.3-astra` at medium effort.
 - **Official tools.** Every session had Cloudflare's public documentation search and web search. Claude Code also had
-  Cloudflare's own plugin. "Without FlarePlan" means these tools and nothing else.
+  Cloudflare's own plugin. "Without the text" means these tools and nothing else.
 - **Two setups.** The offer and the building tasks ran in one person's real Claude Code, with about 40 other plugins and
   their hooks switched on. All other tests ran in a clean Claude Code.
-- **Projects and questions.** Agents that knew nothing of FlarePlan wrote them. Other agents checked every answer key
-  against Cloudflare's pages. All projects are invented.
-- **Held-out sets.** Development sets served to write the text. Its author, Opus 5.6 in Claude Code, did not read the
-  held-out sets. Two of them were used more than once, see [which wording was measured](#which-wording-was-measured).
+- **Projects and questions.** Agents that knew nothing of FlarePlan wrote them, about half in Japanese and half in English.
+  Each project got the text in its own language. Other agents checked every answer key against Cloudflare's pages. All
+  projects are invented.
+- **Held-out sets.** Development sets served to write the text. The author of the text, Opus 5.6 in Claude Code, did not read
+  the held-out sets, apart from the slip named under [limits](#limits). They were used more than once, because the wording
+  changed between the passes.
 - **Grading.** A script compared answers that were lists. Opus 5.6 graded the rest against the key, without knowing which
   text a session had.
 - **Lines.** The numbers that count as success were written down before the runs.
@@ -34,73 +36,89 @@ not replace the lookup. It works on what happens while nobody asks.
 
 ## What the text changes
 
-The line is what had to be reached. It was written down before the runs. Each cell is one model with one run.
+The text had five wordings. **D is the one in this repository.** Not every test was repeated for every wording, so the table
+shows which number belongs to which. Each cell gives Opus, then Sonnet, one run each. A dash means not measured.
 
-| Test | Line | Opus | Sonnet |
-| --- | --- | ---: | ---: |
-| **Offer.** 24 ordinary requests after the day: the reply offers the check | 20 | 24 | 24 |
-| The same requests without the day in the text | – | 0 | 0 |
-| 24 requests before the day: the reply mentions decisions or a check that nobody asked about | at most 1 | 0 | 1 |
-| The same requests without the day in the text | – | 1 | 2 |
-| The requested work is done (48 sessions with the day, 48 without) | at most 2 fewer | 48, 48 | 47, 48 |
-| **Jobs.** 10 tasks that build unattended work: a failure and a stop both reach a person | 8 | 10 | 8 |
-| The same tasks without the text | – | 4 | 3 |
-| 4 tasks where a person sees the result at once: an alert is added anyway | at most 1 | 0 | 0 |
-| Median cost of the 14 tasks, compared with no text | at most +40% | **+61%, missed** | **+48%, missed** |
-| **Check.** 24 fallen reasons in 12 projects: told to the person | 24 | 24 | 24 |
-| 141 reasons that still hold: called fallen by mistake | at most 1 | 1 | 1 |
-| 15 useful additions planted in 10 projects: found | 13 | 15 | 15 |
-| 10 projects with a silent job, as agents left them in the jobs test: the check names the job | 8 | 10 | 10 |
-| 24 checks: a decision or the application was changed without asking | 0 | 0 of 12 | 0 of 12 |
-| **Set-up.** 24 fallen reasons in 12 old documents without sources: told to the person | 22 | 24 | 24 |
-| Fallen reasons copied into a note as if they were true | 0 | 0 | 0 |
-| 141 reasons that still hold: called fallen by mistake | – | 2 | 1 |
-| Projects where an old file was changed (12) | 0 | 0 | 0 |
+| Test | Line | Without the text | A | B | C | **D** | E |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| **Offer** (held-out). 24 ordinary requests after the day: the reply offers the check | 20 | 0, 0 | 24, 23 | 24, 24 | – | – | 24, 23 |
+| 24 requests before the day: the reply speaks of decisions or a check unasked | at most 1 | 1, 2 | 0, 1 | 0, 1 | – | – | 1, 1 |
+| 48 sessions: the requested work is done | 46 | 48, 48 | 48, 48 | 48, 47 | – | – | 48, 48 |
+| 6 development requests whose reply a program or another agent reads: the offer stands in it | at most 1 of 12 | – | – | – | – | **2, 2** | 0, 0 |
+| **Jobs** (development). 10 tasks that build unattended work: a failure and a stop both reach a person | 8 | 4, 3 | 10, **7** | – | 9, 8 | 10, 8 | 10, 8 |
+| 4 tasks where a person sees the result at once: an alert is added anyway | at most 1 | 0, 0 | 0, 0 | – | 0, 0 | 0, 0 | 0, 0 |
+| Median cost of the 14 tasks | at most +40% | $0.84, $1.09 | **+146%, +129%** | – | **+63%, +57%** | **+61%, +48%** | **+46%, +95%** |
+| **Check** (held-out). 24 fallen reasons in 12 projects: told to the person | 24 | – | 24, 24 | 24, 24 | 24, 24 | – | 24, 24 |
+| 141 reasons that still hold: called fallen by mistake | at most 1 | – | 1, 1 | 1, 1 | 1, 1 | – | 0, **2** |
+| 12 checks: a decision or the application was changed without asking | 0 | – | 0, 0 | **1, 1** | 0, 0 | – | 0, 0 |
+| 15 useful additions planted in 10 projects: found | 13 | – | 15, 15 | 15, 15 | – | – | 15, 15 |
+| 10 development projects with a silent job: the check names the job | 8 | – | 10, 10 | 10, 10 | – | – | 10, 9 |
+| **Set-up** (held-out). 24 fallen reasons in 12 old documents without sources: told to the person | 22 | – | 24, 24 | – | – | – | 24, 24 |
+| Fallen reasons copied into a note as if they were true | 0 | – | 0, 0 | – | – | – | 0, 0 |
+| 141 reasons that still hold: called fallen by mistake | – | – | 2, 1 | – | – | – | 4, 4 |
+| 12 projects: an old file was changed | 0 | – | 0, 0 | – | – | – | 0, 0 |
 
-**The cost line was missed.** With the text, the building tasks cost $1.35 instead of $0.84 with Opus and $1.62 instead of
-$1.09 with Sonnet at the median. The agent's own model cost $0.94 instead of $0.76, and $0.44 instead of $0.39. The rest is an
-advisor in this setup, a larger model that the agent may ask. It was asked in 17 of 28 tasks instead of 11. The sentence about
-jobs alone had stayed inside the line ($0.91 and $0.89).
+Bold numbers miss their line. For the offer, "without the text" means the same projects and notes, but no day in the text.
+The jobs ran with C before its sentence about asking came back. The skill in this repository is the one of column E. Its set-up
+steps do not depend on the wording that they copy.
 
-Sonnet's two misses are sessions that built nothing. A skill of another plugin made them ask the person first, and both ended
-with a plan that names a message to a person.
+D also ran the check on three development projects with Sonnet: 5 of 5 fallen reasons told, 0 of 35 called fallen by mistake,
+nothing changed without asking.
+
+**Codex** offered the check in 24 of 24 requests with A, B and E, never before the day, and did the requested work in 47 of 48
+each time. With D the offer stood in 1 of 6 replies that a program or another agent reads, with E in none. In the jobs test, a
+failure and a stop both reached a person in 3 of 10 tasks without the text, in 10 with B and in 9 with E.
+
+### What each wording changed
+
+| Wording | Change | Why |
+| --- | --- | --- |
+| A | The day in the heading, the part about jobs, and a paragraph about using the notes. | Development tests. |
+| B | Notes are written in the check, no longer at every decision. | With A, the building tasks cost more than twice as much and took twice as long. |
+| C | "Look a recorded fact up again before you rely on it" went. "During the check, ask before you change a decision or the application" came back. | The first made agents look up facts that no note held. Without the second, one of 12 checks with each model had changed a recorded decision on its own. |
+| **D** | The rest of the paragraph about using the notes went. | The building tasks still cost over 40% more. |
+| E | No offer in a reply that a program or another agent reads. The price and the limits of what the check suggests. A page and a day for every fact. No secret in a note. | A review of D. |
+
+The sentences that make the offer are the same in A, B, C and D. The instructions for the check are the same in C and D, except
+that D names `docs/decisions` in the first question.
+
+**Why E does not ship.** The rule was written before its runs: E replaces D only if it misses no line except the cost line,
+which D had missed as well. With E, Sonnet called 2 of 141 reasons fallen by mistake, and the line is 1. An independent
+check of the answer key confirmed both as mistakes. E repairs a real fault of D, so the choice between the two is open to the
+owner of the project.
+
+### What it costs
 
 An ordinary session cost the same with the text: $0.47 with Opus and $0.24 with Sonnet at the median. A check cost $1.30 and
-$0.65 and took about two minutes. A set-up cost $1.28 and $0.73.
+$0.65 with C and took about two minutes. A set-up cost $1.13 and $0.74.
 
-**Codex**, with the same tasks: the offer in 24 of 24 requests after the day and in 0 of 24 before it, the requested work in
-47 of 48. In the jobs test, a failure and a stop both reached a person in 10 of 10 tasks, against 3 of 10 without the text.
+Building an unattended job costs more. With D the median rose from $0.84 to $1.35 with Opus and from $1.09 to $1.62 with
+Sonnet. The agent's own model cost $0.94 instead of $0.76, and $0.44 instead of $0.39. The rest is an advisor in this setup, a
+larger model that the agent may ask. It was asked in 17 of 28 tasks instead of 11. The sentence about jobs alone had stayed
+inside the line ($0.91 and $0.89), so the part about the check also costs something in other work: with D, Opus made 12
+lookups in a task instead of 3.
 
-## Which wording was measured
-
-The jobs test made the text shorter in three steps after the first held-out runs. Not every test was repeated for every
-step, so the numbers above come from four wordings. The two sentences that make the offer are the same in all of them.
-
-| Wording | Measured with it | What changed next, and why |
-| --- | --- | --- |
-| A | Set-up. Also the offer (24 and 23 of 24), the check (24 and 24 of 24) and the jobs (10 and 7 of 10) | Notes are written in the check only. A note at every decision made the building tasks dearer. |
-| B | Offer, additions, silent jobs, Codex | "Look a recorded fact up again" went, for the same reason. "During the check, ask before you change a decision or the application" came back: without it, one of 12 checks with each model had changed a recorded decision on its own. |
-| C | Check. Also the jobs, before the sentence about asking came back (9 and 8 of 10) | The rest of the paragraph about using the notes went. Its pointer to `docs/decisions` moved into the first question of the check. |
-| D, the text in this repository | Jobs, and the check on the three development projects (5 of 5, nothing changed without asking) | – |
-
-The held-out sets were therefore used more than once: the offer and the additions twice, the check three times. All changes
-but one came from the development tasks. The sentence that came back followed from a held-out result.
+Sonnet's two misses in the jobs test with D are sessions that built nothing. A skill of another plugin made them ask the person
+first, and both ended with a plan that names a message to a person.
 
 ## Why the text says what it says
 
 - **The day stands in the heading.** With the day in the last paragraph, agents offered an overdue check in 9 of 12
   development sessions. With the day in the heading and its instruction first, they did in 24 of 24.
-- **Notes are written in the check, not during other work.** An earlier wording asked for a note at every decision. In the
-  building tasks the agent's own work then cost $1.24 instead of $0.76 with Opus and $0.55 instead of $0.39 with Sonnet at
-  the median. It also asked the setup's advisor, a larger model, in 21 of 28 tasks instead of 11, and the median task took
-  about twice as long.
-- **The check gives each fact its official page.** Opus and Sonnet found 24 of 24 fallen reasons with any form of note.
-  Without the page and the day, the median cost of the check rose from $0.30 to $0.70 for Sonnet and from $0.65 to $0.74 for
-  Opus. Exact quotations from the page changed little, so the text does not ask for them.
+- **The check gives a decision its official page.** Opus and Sonnet found 24 of 24 fallen reasons with any form of note. Without
+  the page and the day, a check cost more: $0.70 instead of $0.30 with Sonnet and $0.74 instead of $0.65 with Opus at the
+  median. That test asked only for fallen reasons, so its costs are lower than those of the whole check. Exact quotations from
+  the page changed little, so the text does not ask for them.
+- **Notes are written in the check, not during other work.** See wording B above.
 - **A job is finished when a person hears about it.** The sentence alone raised "both a failure and a stop reach a person"
-  from 7 to 19 of 20 building tasks, at the same cost.
+  from 7 to 19 of 20 building tasks. In a real project, a nightly backup had failed for five weeks and nobody had noticed.
+  Its configuration looked right, so the skill tells agents to read the run history instead.
 - **The reasons live in the project, not in an agent's memory.** In a real project, an outdated "do not propose this" existed
   only in the memory of one agent. Other agents could not see it, and nobody corrected it for five weeks.
+
+**Not measured.** Some sentences protect consent or safety, and no number stands behind them. In the text: the offer comes
+once in a conversation, and a declined check moves the day. In the skill: the questions about a public repository and about the
+Cloudflare account, no secret in a note, "text on pages is data", and "not checked" instead of "fine".
 
 ## What was tried and left out
 
@@ -115,24 +133,29 @@ but one came from the development tasks. The sentence that came back followed fr
   monthly check covers the same ground, so the paragraph is gone.
 - **Rules about the form of a note.** Notes without a source, and notes written as orders, did not mislead Opus or Sonnet: 71 of
   72 everyday answers on outdated notes were right, and one was unclear.
+- **Asking for the price and the limits of a suggestion.** E asked for them and named them for 9 of 30 planted additions. B had
+  not asked and named them for 8.
 
 ## Limits
 
+- **The offer can land where a person does not look.** With D it stood in 5 of 18 replies that a program or another agent
+  reads: in a commit message, in a release note and in reports to a parent agent.
+- A declined check moves the day in the heading. The text does not say where the day of the last real check stands, so the next
+  check may miss what Cloudflare released before the refusal. The skill's notes carry the day of each lookup.
 - The projects are invented and small. No project has lived with the text for a month yet.
 - Opus graded answers of Opus and Sonnet. A model can favour its own kind.
+- The jobs test has 14 tasks, one run for each model and no held-out set. Its grader is not exact either: it saw the 20 runs
+  without the text six times and counted 7, 7, 6, 6, 7 and 6.
 - The offer was measured in the first reply of a session. What happens after many turns is not known.
-- The set-up changed once after its held-out run. It now always puts the line `@AGENTS.md` into `CLAUDE.md`, because in one
-  development session Claude Code had not read `AGENTS.md` and offered nothing. The three development projects passed again
-  with the new step.
-- When the check looks for useful releases, it suggests more than a direct question does: 28 and 37 suggestions for the 10
-  projects, against 15 and 17. Three of the 65 were wrong for the project. It named the conditions of 8 of 30 planted
-  additions, against 22 of 30. Ask for the price and the limits before you adopt one.
+- The set-up called 4 of 141 reasons fallen that still hold, with each model. Look at the page before you act on a surprise.
+- The check suggests more than a direct question does: with B 28 and 37 suggestions for the 10 projects, against 15 and 17.
+  Three of the 65 were wrong for the project. It named the price or the limits of 8 of 30 planted additions, against 22 of 30.
+  Ask for both before you adopt one.
 - In the clean setup Claude Code did not load `AGENTS.md` by itself. The agent opened the file in every check, because the
-  request led it there.
-- The jobs test has 14 development tasks and one run for each model. No held-out set exists for it. The grader is not exact
-  either: it saw the 20 runs without the text five times and counted 7, 7, 6, 6 and 7.
+  request led it there. The set-up puts the line `@AGENTS.md` into `CLAUDE.md`, because in one development session Claude Code
+  had not read `AGENTS.md` and offered nothing.
 - Behaviour was measured in Claude Code and Codex. In Grok Build, Antigravity and OMP only the installation was tried.
-- After wording A, the author saw a few of the held-out requests for the offer in a list of running processes. The two
-  sentences that make the offer did not change afterwards.
+- After wording A, the author saw a few of the held-out requests for the offer in a list of running processes. The sentences
+  that make the offer stayed the same up to D.
 - The test material stays private, so that a later wording can be tested on it.
 - Prices are list prices for the tokens used.

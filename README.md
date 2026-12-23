@@ -4,7 +4,8 @@
 
 [![CI](https://github.com/ojungo69/flareplan/actions/workflows/ci.yml/badge.svg)](https://github.com/ojungo69/flareplan/actions/workflows/ci.yml)
 
-**Your coding agent speaks up when a Cloudflare decision has gone stale or a job could go silent.**
+**FlarePlan makes your coding agent offer a monthly check of your Cloudflare decisions, and build unattended jobs that tell
+you when they stop.**
 
 Coding agents look things up well when you ask them. Two things go wrong while nobody asks:
 
@@ -74,7 +75,8 @@ From then on, every agent that reads `AGENTS.md` sees the text, with or without 
 
 You can also paste it into `AGENTS.md` yourself. Set the day to 30 days from today. For Claude Code, put the line
 `@AGENTS.md` into `CLAUDE.md`, and create that file if there is none. Without the line, Claude Code does not read `AGENTS.md`
-in every session.
+in every session. In a public repository, everybody can read the notes in `docs/decisions`. They show plans, costs and weak
+spots.
 
 ```md
 ## Cloudflare (next check: YYYY-MM-DD)
@@ -93,11 +95,14 @@ In test sessions with invented projects, with Opus 5.6 and Sonnet 5.6 in Claude 
 | The agent offers an overdue check while it does something else | 0 of 48 | **95 of 96** |
 | It builds an unattended job so that a failure and a stop both reach a person | 7 of 20 | **18 of 20** |
 
-For the offer, "without" means the same projects and notes, but no day in the text.
+For the offer, "without" means the same projects and notes, but no day in the text. The building tasks also served to write
+the text. The other tests used questions that were held back. The text became shorter while it was tested. The offer was
+measured with two earlier wordings that hold the same sentences about it, and the jobs with the text above. The
+[evidence page](docs/evidence.md) names the wording behind every number.
 
-The check then found all of the recorded reasons that were no longer true (48 of 48), and so did the set-up in old
-documents without sources (48 of 48). Agents find them without FlarePlan too, once somebody asks. FlarePlan is there
-because nobody does.
+With the wording before this one, the check found all 48 recorded reasons that were no longer true. The set-up found all 48
+in old documents without sources. Agents find them without FlarePlan too, once somebody asks. FlarePlan is there because
+nobody does.
 
 An ordinary session cost the same with the text. A check took about two minutes and cost about $1.30 with Opus and $0.65 with
 Sonnet, in tokens at list prices. Building an unattended job cost about half as much again: $1.35 instead of $0.84 with Opus, and
@@ -108,17 +113,33 @@ $1.62 instead of $1.09 with Sonnet.
 ## What it does not do
 
 - **It does not choose products.** Current agents with Cloudflare's own plugin and documentation search already do that
-  well. An earlier FlarePlan tried to improve on them and made some answers worse.
+  well. An earlier FlarePlan tried to improve on them and did not.
 - **It does not start by itself.** The offer comes when somebody works in the project after the day has passed.
 - **It does not watch a running job.** It makes agents build a message that reaches you, and it asks about jobs that have
   none.
 - **It can be overlooked.** It is an instruction to a language model. The numbers above show how often it worked.
+- **It can speak in the wrong place.** Once the day had passed, the offer also stood in 5 of 18 test replies that a program or
+  another agent reads, such as a commit message or a release note. Do the check soon after the day, or look at such replies.
 
 ## Coming from version 0.10
 
 Versions up to 0.10.1 ran a local server that compared products. Version 1.0.0 removes the server, its three tools, the
-command line and the catalog. An installed 0.10.1 keeps working, because its tag and its files stay.
+command line and the catalog. Remove the old version first. The new one has the same name, and Claude Code and Codex refuse
+to install it while the old one is there.
+
+| Agent | Command |
+| --- | --- |
+| Claude Code | `claude plugin uninstall flareplan@flareplan --keep-data && claude plugin marketplace remove flareplan --scope user` |
+| Codex | `codex plugin remove flareplan@flareplan && codex plugin marketplace remove flareplan` |
+| Grok Build | `grok plugin uninstall flareplan --keep-data` |
+| Antigravity CLI | `agy plugin uninstall flareplan` |
+| Oh My Pi (OMP) | `omp plugin uninstall flareplan@flareplan && omp plugin marketplace remove flareplan` |
+
+You can also stay on the old version. An installation that names the tag `v0.10.1` keeps working, because the tag and its files
+stay ([its set-up page](https://github.com/ojungo69/flareplan/blob/v0.10.1/docs/mcp-clients.md)). An installation that follows
+the default branch loses the three tools.
 
 Nothing reads the old records in `.flareplan/` any more. Ask your agent to take over the decisions in them before you
-delete the folder. After the change you can also delete `~/.flareplan` and `~/.cache/flareplan`. The
-[changelog](CHANGELOG.md) has the details.
+delete the folder. `~/.cache/flareplan` holds only downloads. `~/.flareplan` holds settings and records for every project on
+this computer, and also decisions if you chose it with `--state-dir`. Delete it only when no project uses the old version any
+more. The [changelog](CHANGELOG.md) has the details.

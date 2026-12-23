@@ -1,12 +1,13 @@
 name: An agent did not do what the paragraph says
-description: It missed the check, recorded a reason that is wrong, or changed something without asking.
+description: It missed the check, or recorded a reason that is wrong.
 labels: [bug]
 body:
   - type: markdown
     attributes:
       value: |
         Please do not paste account IDs, tokens, email addresses, project names or private code. Replace them with
-        invented values. Report a security problem in private: see SECURITY.md.
+        invented values. Did an agent change something without asking, or write a secret into a note? Report that in
+        private: see SECURITY.md.
   - type: input
     id: agent
     attributes:
@@ -24,6 +25,6 @@ body:
     id: paragraph
     attributes:
       label: The FlarePlan paragraph in your AGENTS.md
-      description: With its day. Say whether the project also has a CLAUDE.md.
+      description: With its day. For Claude Code, say whether CLAUDE.md contains the line "@AGENTS.md".
     validations:
       required: true
