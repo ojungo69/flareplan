@@ -1,8 +1,0 @@
-#!/bin/sh
-# Always prefer the source in this checkout over a possibly stale local build.
-root=$(CDPATH='' cd -- "$(dirname -- "$0")/../.." && pwd) || exit 2
-if [ -f "$root/src/cli.ts" ]; then exec node "$root/src/cli.ts" "$@"; fi
-if [ -f "$root/dist/cli.js" ]; then exec node "$root/dist/cli.js" "$@"; fi
-# A plugin copied on its own (a marketplace install from a git repository copies only plugin/) has no CLI beside it.
-echo 'flareplan: use the MCP tools in this plugin or run the CLI from a FlarePlan source checkout. For optional hooks, prepare a local copy with --claude-hooks and load it with claude --plugin-dir /path/to/copy/plugin.' >&2
-exit 127
