@@ -30,14 +30,14 @@ export interface AccountProject {
   repo: string;
 }
 
-/** The registered projects under the same account label as `repo`, or null when `repo` is not registered. */
+/** The registered projects under the same account label as `repo`, or null when `repo` has no account label. */
 export async function projectsOfAccount(repo: string): Promise<{ label: string; projects: AccountProject[] } | null> {
   const reg = await loadRegistry();
   const real = async (p: string) => realpath(p).catch(() => p);
   const mine = await real(repo);
   const resolved = await Promise.all(reg.projects.map(async (p) => ({ ...p, real: await real(p.repo) })));
   const self = resolved.find((p) => p.real === mine);
-  if (!self) return null;
+  if (!self || self.account_label.trim() === "") return null;
   return {
     label: self.account_label,
     projects: resolved.filter((p) => p.account_label === self.account_label).map((p) => ({ project: p.project, repo: p.real })),
