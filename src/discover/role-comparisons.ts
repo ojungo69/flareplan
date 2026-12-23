@@ -112,12 +112,12 @@ function keepProducts(reference: Reference | undefined, roles: Roles, focus: Rol
 
 // A role phrase cannot override an explicit exclusion, even before a new listing has capability claims.
 function excluded(terms: Context["searches"][number]["terms"]) {
-  const { omit, capabilities } = terms;
-  if (!omit.size) return false;
-  if (dependencies(capabilities).some(d => omit.has(d.product))) return true;
+  const { refused, capabilities } = terms;
+  if (!refused.size) return false;
+  if (dependencies(capabilities).some(d => refused.has(d.product))) return true;
   return [...capabilities].some(cap => {
     const providers = loadCatalog().products.filter(p => p.capabilities.some(c => c.capability === cap));
-    return providers.length > 0 && providers.every(p => omit.has(p.id));
+    return providers.length > 0 && providers.every(p => refused.has(p.id));
   });
 }
 

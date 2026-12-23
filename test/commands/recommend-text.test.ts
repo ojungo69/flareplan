@@ -78,7 +78,7 @@ it("prints the capability IDs an agent can name its jobs with, and what the word
   expect(asked.text).toMatch(/Capability IDs for --roles {2}.*\bobject-storage, .*\bvisitor-admission\b/);
   expect(asked.text).not.toContain("Suggested by the wording");
   const { text } = await run(...goal, "--roles", "object-storage");
-  expect(text).toMatch(/Suggested by the wording, not compared {2}visitor-admission$/m);
+  expect(text).toMatch(/Suggested by the wording, not required {2}visitor-admission$/m);
   expect(text).not.toContain("Capability IDs for --roles");
 });
 

@@ -23,6 +23,15 @@ export function capabilityId(job: string) {
   return Object.hasOwn(loadLexicon(), id) ? id : undefined;
 }
 
+/** Phrases that help to read a request but say nothing about the job in an article or on a product page. */
+export const everyday = /^(?:every (?:day|hour|night)|one at a time|large files|always the latest|only one of them|at the same moment)$/i;
+
+/** A job as words to look for in a document. An ID stands for the phrases its capability goes by. */
+export function searchWords(job: string) {
+  const id = capabilityId(job);
+  return id ? [id, ...loadLexicon()[id]!.en.filter(phrase => !everyday.test(phrase))].join(". ") : job;
+}
+
 /** English keywords from the packaged lexicon match a whole word or phrase, including a plain suffix. */
 export function englishKeyword(keyword: string): RegExp {
   // A consonant before the final y changes the plural of words such as proxy and repository.

@@ -48,7 +48,7 @@ export function recommendationText(env: Envelope, comparison: Comparison, contex
   if (partial) lines.push(label("Project inventory incomplete", "プロジェクトの調査は一部のみ"));
   else if (!unrecognized && !comparison.baseline.products.length) lines.push(label("No current products reported", "既存の製品情報なし"));
   gaps(comparison.baseline);
-  list("Suggested by the wording, not compared", "文面からの推測（比較の対象外）", context.unconfirmed);
+  list("Suggested by the wording, not required", "文面からの推測（要件には含めない）", context.unconfirmed);
   const ask = env.actions.find(a => a.why.template === "recommend.name-jobs");
   if (ask) list("Capability IDs for --roles", "--roles に使える機能ID", ask.options ?? []);
   lines.push("", label("Conditional options · Fit not assessed", "条件付きの構成案 · 適合性は未評価"));

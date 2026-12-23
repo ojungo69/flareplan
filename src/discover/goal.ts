@@ -103,12 +103,8 @@ function signalGroup(id: string, language: "en" | "ja", pattern: string) {
   return group;
 }
 const groups = signals.map(([id, e, j]) => ({ id, en: signalGroup(id, "en", e), ja: signalGroup(id, "ja", j) }));
-// A request can also refuse a job by the ID an agent names it with. Try a whole ID before the words it starts with.
-const ids = Object.keys(loadLexicon());
-const wholeId = "(" + ids.toSorted((a, b) => b.length - a.length).join("|") + ")";
-const refusable = new Set([...scoped, ...ids.filter(id => !signals.some(([known]) => known === id))]);
-const en = new RegExp(String.raw`\b(?:${[wholeId, ...groups.map(g => g.en)].join("|")})\b`, "g");
-const ja = new RegExp("(?:メッセージ[をの](?=要約|翻訳|分類))?(?:" + [wholeId, ...groups.map(g => g.ja)].join("|") +
+const en = new RegExp(String.raw`\b(?:${groups.map(g => g.en).join("|")})\b`, "g");
+const ja = new RegExp("(?:メッセージ[をの](?=要約|翻訳|分類))?(?:" + groups.map(g => g.ja).join("|") +
   ") ?[はがをも]? ?(?:不要|禁止|不可|いらない|要らない|(?:する)?必要[はがも]?(?:ない|ありません|なし)|使わない|なしで|" +
   eventRefusal + "|しない(?!といけ|となら)|しません)", "g");
 
@@ -146,7 +142,7 @@ function exclude(text: string) {
     return " ";
   });
   let end = -1;
-  const english = text.replace(en, (word: string, named: string | undefined, ...args: (string | undefined | number)[]) => {
+  const english = text.replace(en, (word: string, ...args: (string | undefined | number)[]) => {
     const offset = args[signals.length] as number;
     const before = text.slice(Math.max(0, offset - 60), offset);
     const after = text.slice(offset + word.length);
@@ -154,10 +150,10 @@ function exclude(text: string) {
     const trailing = /^ (?:is|are) (?:not (?:needed|required|allowed)|unnecessary|prohibited|forbidden)\b/.test(after);
     if (!trailing && !joined && !negated(before)) return word;
     end = offset + word.length;
-    return refuse(named ?? signals[args.findIndex(arg => typeof arg === "string")]![0], word);
+    return refuse(signals[args.findIndex(arg => typeof arg === "string")]![0], word);
   });
-  const goal = english.replace(ja, (word: string, named: string | undefined, ...groups: (string | undefined)[]) =>
-    refuse(named ?? signals[groups.findIndex(Boolean)]![0], word));
+  const goal = english.replace(ja, (word: string, ...groups: (string | undefined)[]) =>
+    refuse(signals[groups.findIndex(Boolean)]![0], word));
   return { goal, excluded: [...excluded], excludedStores, assigned: assignedOnly(goal, assigned) };
 }
 
@@ -318,7 +314,7 @@ function shellCommand(text: string) {
 
 export function executionSignals(text: string, has: (id: string) => boolean) {
   const script = has("runtime-worker-loading") || /\b(js|javascript|typescript|isolates?)\b|スクリプト/.test(text);
-  const isolated = has("isolated-code-execution") || (script && /tenant|generated|ephemeral|ユーザー提供|生成/.test(text)) || /untrusted|\bisolat(?:e|ed|ion)\b|sandbox|coding agent|信頼できない|隔離|サンドボックス|コーディングエージェント/.test(text);
+  const isolated = has("isolated-code-execution") || has("isolated-linux-commands") || (script && /tenant|generated|ephemeral|ユーザー提供|生成/.test(text)) || /untrusted|\bisolat(?:e|ed|ion)\b|sandbox|coding agent|信頼できない|隔離|サンドボックス|コーディングエージェント/.test(text);
   return { script, isolated };
 }
 
@@ -383,6 +379,8 @@ const gaEnglish = /\b(?:ga only|only ga|generally available only|no (?:public )?
 const gaJapanese = /(?:ga|正式版|一般提供)のみ|(?:プレビュー|ベータ|β版)(?:は)?(?:不可|禁止|対象外)/;
 
 interface Context {
+  /** The request itself. A capability ID names a job only as a role. */
+  words?: boolean;
   requireShell?: boolean;
   existingPages?: boolean;
   existingKV?: boolean;
@@ -449,7 +447,7 @@ function outsideScope(text: string) {
 }
 
 function blockedFeatures(terms: string[]) {
-  const blocked = new Set(terms.filter(id => refusable.has(id)));
+  const blocked = new Set(terms.filter(id => scoped.has(id)));
   if (blocked.has("web-search-routing")) blocked.add("public-web-search");
   if (blocked.has("public-web-search") || blocked.has("model-gateway")) blocked.add("web-search-routing");
   return blocked;
@@ -498,6 +496,19 @@ function restrictWriters(parts: ReturnType<typeof requestPart>[]) {
   for (const part of parts) part.blocked.add("streaming-ingestion");
 }
 
+// Listings of one product that do not share a name. Basin is the family its three services belong to.
+const basin = ["basin", "product:data-platform", "basin-pipelines", "basin-catalog", "basin-sql"];
+const access = ["cloudflare-one/access-controls/policies", "product:access"];
+const sandbox = ["sandbox", "product:sandboxes"];
+const relatedListings = new Map([["basin", basin], ["product:data-platform", basin],
+  ...access.map(id => [id, access] as const), ...sandbox.map(id => [id, sandbox] as const)]);
+
+/** The documentation and commercial listings of a product, from the ID of either. */
+export function listingsOf(id: string) {
+  const name = id.replace(/^product:/, "");
+  return relatedListings.get(id) ?? [name, "product:" + name];
+}
+
 function parsePart(part: ReturnType<typeof requestPart>, context: Context) {
   const { goal, excluded, original } = part;
   const shell = !excluded.includes("shell") && (context.requireShell || shellCommand(goal));
@@ -505,13 +516,12 @@ function parsePart(part: ReturnType<typeof requestPart>, context: Context) {
   const externalHandler = !!context.externalHandler || excluded.includes("pages-handler");
   let comparison = new Set<string>();
   let declinedFeature = !goal.trim() && part.blocked.size > 0;
-  const job = capabilityId(original);
-  const terms = localQuery(goal, (caps, phrase) => {
+  const job = context.words ? undefined : capabilityId(original);
+  const read = localQuery(goal, (caps, phrase) => {
     if (job) {
       caps.clear();
-      // Refusing one database leaves the SQL job open for another.
-      if (part.declined.includes(job) && !(job === "sql-relational" && part.excludedStores.size)) declinedFeature = true;
-      else caps.add(job);
+      // What the request refuses in words covers the job's ID too. Refusing one database leaves the SQL job open for another.
+      if (job === "sql-relational" || !part.declined.includes(job)) caps.add(job);
     } else {
       specificRoles(caps, phrase, shell);
       if (part.writes.size) caps.add("streaming-ingestion");
@@ -528,6 +538,10 @@ function parsePart(part: ReturnType<typeof requestPart>, context: Context) {
       caps.add("static-site-form-handler");
     }
   });
+  // A refused job is not looked up either.
+  const refused = !!job && !read.capabilities.size;
+  const terms = refused ? localQuery(undefined) : read;
+  if (refused) declinedFeature = true;
   const ga = gaEnglish.test(goal) || gaJapanese.test(original) ||
     /no [^.。]{0,55}(?:previews|experimental features)|ベータ(?:機能)?[はを]避け/.test(goal);
   const services = new Map([["queue", "queues"], ["workflow", "workflows"], ["shell", "sandbox"], ["preview-deployments", "pages"],
@@ -537,15 +551,14 @@ function parsePart(part: ReturnType<typeof requestPart>, context: Context) {
     ["video-streaming", "stream"], ["image-transformation", "images"], ["git", "artifacts"], ["runtime-worker-loading", "dynamic-workers"]]);
   const omit = new Set([...excluded, ...part.blocked].flatMap(signal => {
     const product = services.get(signal);
-    if (!product) return [];
-    return [product, product === "sandbox" ? "product:sandboxes" : "product:" + product];
+    return product ? listingsOf(product) : [];
   }));
   const database = /\b(postgres(?:ql)?|mysql)\b/.test(goal) || terms.capabilities.has("external-db-acceleration");
   const external = database && /existing|keep|authorit|no migration|移行せず|移行しない|既存|正本/.test(goal);
   const overlaps = /overlapping intervals|任意の時間|時間帯の重複/.test(goal);
   // Keep the independent SQL requirement visible but never use D1 to cover it if that target was declined.
   const blocked = part.excludedStores.has("d1") ? new Set([...part.blocked, "sql-relational"]) : part.blocked;
-  return { ...terms, wording: terms.phrase, excluded, blocked, writes: part.writes, ga, omit, external, overlaps, shell, comparison, declinedFeature, imageFlow: imageFlow(goal),
+  return { ...terms, wording: job ? "" : terms.phrase, excluded, blocked, writes: part.writes, ga, omit, refused: omit, external, overlaps, shell, comparison, declinedFeature, imageFlow: imageFlow(goal),
     suppliedVectors: embeddings.suppliedVectors, declinedEmbedding: embeddings.declined(goal),
     declinedModel: !terms.capabilities.size && (part.onlyDeclined || embeddings.onlyDeclined(goal)),
     formConflict: !!context.formConflict, externalHandler };
@@ -575,17 +588,17 @@ function independentCode(text: string) {
 }
 
 /** Carry constraints across roles, but never combine isolated words into a new requirement. */
-export function splitGoal(query: string, phrases: string[], ga?: boolean, current: string[] = []) {
+export function splitGoal(query: string, phrases: string[], ga?: boolean, current: string[] = [], ruledOut: string[] = []) {
   const existingPages = current.includes("pages");
   const existingKV = current.includes("kv");
   const original = requestPart(query);
-  const inherited = [...original.excluded.filter(id => !refusable.has(id)), ...original.blocked];
+  const inherited = [...original.excluded.filter(id => !scoped.has(id)), ...original.blocked];
   const duties = phrases.map(text => requestPart(text, [...inherited, ...assignedRoles(text, original.assigned)]));
   restrictStores([original, ...duties]);
   restrictWriters([original, ...duties]);
   const [originalForms, ...roleForms] = formPolicy([original, ...duties].map(part => part.original));
   const embeddings = embeddingPolicy([original, ...duties]);
-  const goal = parsePart(original, { ...originalForms, existingKV, existingPages, embeddings });
+  const goal = parsePart(original, { ...originalForms, words: true, existingKV, existingPages, embeddings });
   // If a job identifies where the shell runs, a different job can load a Worker independently.
   const requireShell = goal.shell && !duties.some(d => shellCommand(d.goal));
   const keepObjects = goal.excluded.includes("object-lifecycle") && !goal.capabilities.has("object-lifecycle");
@@ -602,9 +615,9 @@ export function splitGoal(query: string, phrases: string[], ga?: boolean, curren
     external: parts.some(p => p.external),
     overlaps: parts.some(p => p.overlaps),
   };
-  // An agent that names a job by its capability has read the request. The wording still sets the limits. What it also
-  // suggests is a question for that agent: "SQL queries over a year of logs" does not ask for a relational database, "our
-  // existing Postgres app sends mail" needs no design for the database, and "billing reads the events" is not about Billing.
+  // An agent that names a job by its capability has read the request. The wording still says how that job has to be done.
+  // What it also suggests is a question for that agent: "SQL queries over a year of logs" does not ask for a relational
+  // database, and "our existing Postgres app sends mail" needs no design for the database.
   const described = phrases.flatMap((text, i) => capabilityId(text) ? [] : roles[i]!.phrase);
   const named = described.length < phrases.length;
   const capabilities = new Set((named ? roles : parts).flatMap(p => [...p.capabilities]));
@@ -612,13 +625,16 @@ export function splitGoal(query: string, phrases: string[], ga?: boolean, curren
   const writes = new Set(parts.flatMap(p => [...p.writes]));
   const comparison = new Set(parts.flatMap(p => [...p.comparison]));
   const excludeImages = (omit: Set<string>) => new Set([...omit, "images", "product:images"]);
+  // A job whose usual product is ruled out needs another one. A job the request refuses needs none.
+  const without = (refused: Set<string>) => ({ refused, omit: new Set([...refused, ...ruledOut]) });
   return {
-    terms: { ...goal, ...work, ...shared, named, capabilities, suggested: goal.capabilities, comparison, writes, omit: images.prohibited ? excludeImages(limits.combined) : limits.combined, imageFlow: images.combined },
+    terms: { ...goal, ...work, ...shared, named, capabilities, suggested: goal.capabilities, comparison, writes, imageFlow: images.combined,
+      ...without(images.prohibited ? excludeImages(limits.combined) : limits.combined) },
     roles: roles.map(role => {
       const flow = images.role(role.imageFlow);
       const omit = limits.role(role.shell);
       const denied = images.prohibited || (role.imageFlow.directions.length > 0 && !flow.directions.length);
-      return { ...role, ...shared, omit: denied ? excludeImages(omit) : omit, imageFlow: flow };
+      return { ...role, ...shared, ...without(denied ? excludeImages(omit) : omit), imageFlow: flow };
     }),
   };
 }

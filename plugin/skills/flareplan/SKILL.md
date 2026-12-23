@@ -21,7 +21,8 @@ Do not silently substitute a cached answer for a live search.
 
 Start with `flareplan_recommend`. Supply the actual goal and constraints in `query`, known product IDs in
 `current_products`, and the known `workers_plan` and `zone_plan` separately. Include `ga_only: true` for an explicit
-general availability requirement. On a server pinned with `--advice-repo` or `--repo`, use `project: true`
+general availability requirement. List the products the request rules out in `excluded_products`, because the tool
+recognizes few refusals in the wording. On a server pinned with `--advice-repo` or `--repo`, use `project: true`
 only for the intended project, or give the recorded `requirement` ID. The agent must not invent a plan.
 With the public plugin, use requirements, product IDs and plan names the user supplied or that you
 already confirmed in authorized project context. Omit private identifiers, file contents and credentials.
@@ -33,8 +34,8 @@ tool's schema lists it: "send the receipt after checkout" is `transactional-emai
 product-neutral English phrase. Never turn a rejected approach into a role or add optional jobs as requirements.
 In the CLI, use `--roles "object-storage,image-transformation"`. When you named no job or one was not recognized,
 the `recommend.name-jobs` Action lists the IDs. Call again with the right ones before you compare designs.
-Once you name a job by its ID, the roles decide what is needed and the wording only sets limits, such as a refused
-service or an existing database. `unconfirmed_capabilities` holds what the wording also suggests. Add a role only if the
+Once you name a job by its ID, the roles decide what is needed and the wording only says how, such as in an existing
+database or as Iceberg tables. `unconfirmed_capabilities` holds what the wording also suggests. Add a role only if the
 request needs it. The tool searches each job separately. Read
 `role_searches` by zero-based input index. Distinguish listing candidates, products with a cited capability
 (`supported_by`), necessary dependencies (`required_products`) and the document lookup (`researched`).

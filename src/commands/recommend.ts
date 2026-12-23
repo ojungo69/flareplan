@@ -7,13 +7,13 @@ import { adviceEvidence, adviceReferences } from "../discover/advice-evidence.ts
 import { loadCatalog } from "../discover/catalog.ts";
 import { compareDesigns, requiresSeparateLookup } from "../discover/design-comparison.ts";
 import { designs } from "../discover/choices.ts";
-import { splitGoal } from "../discover/goal.ts";
+import { listingsOf, splitGoal } from "../discover/goal.ts";
 import { investigations, launchResearch } from "../discover/investigations.ts";
 import { indexHealth } from "../discover/listing-changes.ts";
 import { type IndexedProduct, type ProductIndex, readProductIndex } from "../discover/product-index.ts";
 import { researchProduct } from "../discover/product-research.ts";
 import { searchProducts } from "../discover/product-search.ts";
-import { profileFields, projectProfile } from "../discover/project-profile.ts";
+import { productIds, profileFields, projectProfile } from "../discover/project-profile.ts";
 import { compareRoles } from "../discover/role-comparisons.ts";
 import { dependencies, distinctAdditions, matchingAdditions, researchFocus, roleEvidence, roleSearches } from "../discover/role-search.ts";
 import { recentOptions } from "../discover/recent-options.ts";
@@ -30,24 +30,28 @@ export const Recommendation = z.strictObject({
     .refine(a => new Set(a.map(s => s.normalize("NFKC").toLowerCase())).size === a.length).optional()
     .describe("One to four required jobs, as you read them in the request. Name a job by its capability ID when one fits: " + jobIds.join(", ")
       + ". Describe any other job in a short product-neutral phrase, preferably in English. Omit optional jobs."),
+  excluded_products: productIds.describe("Listing IDs of products the request rules out, such as r2. No design will use them. The tool recognizes few refusals in the wording."),
   project: z.boolean().optional().describe("Read static project inputs in the server's pinned repository. Requires --advice-repo or --repo."),
   requirement: ReqId.optional().describe("Use a recorded requirement in the pinned project. Requires --advice-repo or --repo."),
   archive: z.boolean().optional().describe("Also search a bounded archive of Blog and Changelog entries. Requires network access."),
 });
 const flagsSpec = { query: "string", roles: "string", project: "boolean", requirement: "string", offline: "boolean", archive: "boolean",
-  "ga-only": "boolean", "workers-plan": "string", "zone-plan": "string", current: "string" } as const;
+  "ga-only": "boolean", "workers-plan": "string", "zone-plan": "string", current: "string", exclude: "string" } as const;
 const invalid = (path: string, expected: string) => new FlareplanError("E_VALIDATION", { path, expected });
 const unique = (items: string[]) => [...new Set(items)];
 
+const optionNames = new Map([["current_products", "current"], ["excluded_products", "exclude"]]);
+
 function argumentsForAdvice(flags: Flags) {
+  const ids = (flag: unknown) => typeof flag === "string" ? flag.split(",").map(s => s.trim()) : undefined;
   const args = Recommendation.safeParse({
     query: flags.query, roles: typeof flags.roles === "string" ? flags.roles.split(",") : undefined, ga_only: flags["ga-only"], workers_plan: flags["workers-plan"], zone_plan: flags["zone-plan"],
-    current_products: typeof flags.current === "string" ? flags.current.split(",").map(s => s.trim()) : undefined,
+    current_products: ids(flags.current), excluded_products: ids(flags.exclude),
     archive: flags.archive, project: flags.project, requirement: flags.requirement,
   });
   if (!args.success) {
     const key = String(args.error.issues[0]!.path[0]);
-    throw invalid("--" + (key === "current_products" ? "current" : key.replaceAll("_", "-")), "a valid value as shown by flareplan help recommend");
+    throw invalid("--" + (optionNames.get(key) ?? key.replaceAll("_", "-")), "a valid value as shown by flareplan help recommend");
   }
   const input = args.data;
   if (input.archive && flags.offline) throw invalid("--archive", "online research without --offline");
@@ -65,7 +69,7 @@ async function readRequest(flags: Flags, ctx: CommandContext) {
   const declared = unique([...(input.current_products ?? []), ...(project?.saved?.current_products ?? [])]);
   const current = unique([...declared, ...(project?.summary.detected ?? [])]);
   const profile = { ...plans.details, current_products: current, declared_products: declared, project: project?.summary ?? null };
-  return { query, phrases: input.roles ?? [], plans: plans.input, profile, registered, current, ga: input.ga_only || project?.saved?.ga_only, archive: !!input.archive, offline: !!flags.offline };
+  return { query, phrases: input.roles ?? [], plans: plans.input, profile, registered, current, excluded: input.excluded_products ?? [], ga: input.ga_only || project?.saved?.ga_only, archive: !!input.archive, offline: !!flags.offline };
 }
 
 function resolvePlans(input: z.infer<typeof Recommendation>, project: Awaited<ReturnType<typeof projectProfile>> | null) {
@@ -90,23 +94,23 @@ type Request = Awaited<ReturnType<typeof readRequest>>;
 
 function selectCandidates(request: Request, index: ProductIndex, health: ReturnType<typeof indexHealth>) {
   const { current, query, registered } = request;
-  const { terms, roles: duties } = splitGoal(query, request.phrases, request.ga, current);
+  const ruledOut = new Set(request.excluded.flatMap(listingsOf));
+  const { terms, roles: duties } = splitGoal(query, request.phrases, request.ga, current, [...ruledOut]);
   const capabilities = new Set([...terms.capabilities, ...registered?.capabilities ?? []]);
-  if (requiresSeparateLookup(capabilities, [terms.phrase, ...duties.map(role => role.phrase)])) {
-    for (const part of [terms, ...duties]) part.omit.add("kv");
-  }
+  const separateLookup = requiresSeparateLookup(capabilities, [terms.phrase, ...duties.map(role => role.phrase)]);
+  if (separateLookup) for (const part of [terms, ...duties]) for (const list of [part.omit, part.refused]) list.add("kv");
   const changed = new Set(health.new_listings);
   const searches = roleSearches(duties, index, current, changed, health.healthy);
   const options = designs(terms, current, registered);
   const context = registered && { ...registered, capabilities: [] };
   for (const duty of duties) {
     // A self-contained implementation cue need not appear in the background request.
-    const job = duty.writes.size || !terms.writes.size ? duty : { ...duty, writes: terms.writes };
+    const job = { ...duty, writes: duty.writes.size ? duty.writes : terms.writes, phrase: terms.named ? terms.phrase : duty.phrase };
     const extra = designs(job, current, context).find(o => o.id !== "single-service" && !options.some(c => c.id === o.id));
     if (extra) options.push(extra);
   }
   const roles = new Map(options.flatMap(o => o.products.map(slug => [slug, o.id] as const)));
-  const allowed = (id: string) => !terms.omit.has(id) || current.includes(id);
+  const allowed = (id: string) => !ruledOut.has(id) && (!terms.omit.has(id) || current.includes(id));
   // Once the agent names its jobs, their own searches decide what matches, what is new and what is already in use.
   const ranked = terms.phrase && !terms.named ? searchProducts(index.products, terms).filter(p => allowed(p.slug)) : [];
   const top = ranked.filter(p => !options.length || terms.hints.has(p.url) || (terms.workloads.get(p.url)?.score ?? 0) >= 5
@@ -129,7 +133,7 @@ function selectCandidates(request: Request, index: ProductIndex, health: ReturnT
     ...fresh, ...searches.flatMap(s => s.candidates), ...searches.flatMap(s => distinctAdditions(s.new_listings, current))]);
   const shortlist = unique([...mustShow, ...matching.filter(id => current.includes(id)), ...top, ...matching, ...inUse])
     .slice(0, Math.max(14, mustShow.length));
-  return { options, roles, terms, shortlist, fresh, capabilities, comparison, unconfirmed, rolesToCheck, searches };
+  return { options, roles, terms, shortlist, fresh, capabilities, comparison, unconfirmed, rolesToCheck, searches, separateLookup };
 }
 
 function resolveFormAssignments(inQuery: boolean, searches: ReturnType<typeof roleSearches>, actions: Action[]) {
@@ -149,13 +153,13 @@ type Products = Awaited<ReturnType<typeof adviceEvidence>>["products"];
 /** Which products to read up on, and for which job: at most four with jobs to go by and two without, plus recent launches. */
 function readingList(selected: { slug: string; listing?: IndexedProduct }[], products: Products, searches: ReturnType<typeof roleSearches>,
   terms: ReturnType<typeof selectCandidates>["terms"], launches: ReturnType<typeof launchResearch>["focus"]) {
-  const { priority, open } = researchFocus(searches, products, terms.omit, launches);
-  const wanted = (slug: string, i: number) => priority.has(slug) || (searches.length ? open.has(slug) : !products[i]!.claims.length);
-  const ordinary = new Set(selected.filter((p, i) => p.listing && wanted(p.slug, i)).slice(0, searches.length ? 4 : 2));
-  return selected.flatMap((row, i) => {
-    const { listing, slug } = row;
-    if (!listing || (!ordinary.has(row) && !launches.has(slug))) return [];
-    return [{ listing, i, focus: priority.get(slug) ?? launches.get(slug) ?? terms }];
+  const focus = researchFocus(searches, products, terms.omit, launches);
+  const listed = new Set(selected.filter(p => p.listing).map(p => p.slug));
+  const ordinary = new Set(searches.length ? [...focus.keys()].filter(id => listed.has(id) && !launches.has(id)).slice(0, 4)
+    : selected.filter((p, i) => p.listing && !products[i]!.claims.length).slice(0, 2).map(p => p.slug));
+  return selected.flatMap(({ listing, slug }, i) => {
+    if (!listing || (!ordinary.has(slug) && !launches.has(slug))) return [];
+    return [{ listing, i, focus: focus.get(slug) ?? launches.get(slug) ?? terms }];
   });
 }
 
@@ -215,21 +219,22 @@ export const recommend: Command = (argv, ctx) => runCommand(ctx, "recommend", ar
   const index = offline ? snapshot : await readProductIndex(fetcher, { now });
   const recognized = new Set([...snapshot.products, ...index.products].map(p => p.slug));
   const current = request.current.filter(id => recognized.has(id));
+  const excluded = request.excluded.filter(id => recognized.has(id));
   const profile = {
     ...request.profile, current_products: current, declared_products: request.profile.declared_products.filter(id => recognized.has(id)),
-    unrecognized_products: request.current.length - current.length,
+    excluded_products: excluded, unrecognized_products: request.current.length - current.length + request.excluded.length - excluded.length,
   };
   const health = indexHealth(snapshot, index);
-  const { options, roles, terms, shortlist, fresh, capabilities, comparison, unconfirmed, rolesToCheck, searches } = selectCandidates({ ...request, current }, index, health);
+  const { options, roles, terms, shortlist, fresh, capabilities, comparison, unconfirmed, rolesToCheck, searches, separateLookup } = selectCandidates({ ...request, current }, index, health);
   const subject = terms.named ? "" : terms.phrase;
   const topics = unique(options.flatMap(option => {
     if (option.id === "managed-tables") return ["basin-pipelines", "basin-catalog"];
     if (option.id === "analytical-storage" || option.id === "custom-index") return option.products.slice(0, 1);
     return option.products;
   })).slice(0, 8);
-  if (!topics.length) topics.push(...index.products.filter(p => terms.hints.has(p.url)).slice(0, 8).map(p => p.slug));
+  if (!topics.length) topics.push(...index.products.filter(p => terms.hints.has(p.url) && !terms.omit.has(p.slug)).slice(0, 8).map(p => p.slug));
   const news = offline ? null : await recentOptions(fetcher, index.products, subject, {
-    archive, current, shortlist, topics, roles: searches.map(row => row.terms.phrase),
+    archive, current, shortlist, topics, roles: searches.map(row => row.terms.phrase), omit: terms.omit,
   });
   const actions = [...sourceActions(index), ...news?.actions ?? []];
   const untrusted: Untrusted[] = [...news?.untrusted ?? []];
@@ -249,7 +254,7 @@ export const recommend: Command = (argv, ctx) => runCommand(ctx, "recommend", ar
   const role_searches = roleEvidence(searches, products, research.map(r => r.slug), terms.omit);
   const compared = compareDesigns(options, products, current, capabilities, {
     suppliedVectors: terms.suppliedVectors,
-    groups: role_searches.filter(s => !searches[s.index]!.terms.declinedModel).map(s => s.supported_by),
+    groups: role_searches.filter(s => !searches[s.index]!.terms.declinedModel && searches[s.index]!.terms.phrase).map(s => s.supported_by),
     ga: terms.ga, omit: terms.omit, partial: profile.project?.partial, unconfirmed: profile.project?.unconfirmed,
   });
   const quotes = new Map(untrusted.map(u => [u.source, u.text]));
@@ -277,7 +282,7 @@ export const recommend: Command = (argv, ctx) => runCommand(ctx, "recommend", ar
     argv: ["products", "list"],
     doneWhen: "unrecognized IDs have been reconciled with the inventory or the decision records the unresolved products",
   }));
-  if (!alternatives.options.length || terms.omit.has("kv") || role_searches.some(row => !row.supported_by.length)) actions.push(makeAction("recommend-unmapped", {
+  if (!alternatives.options.length || separateLookup || role_searches.some(row => !row.supported_by.length && searches[row.index]!.terms.phrase)) actions.push(makeAction("recommend-unmapped", {
     kind: "fetch_source", actor: "agent", template: "recommend.unmapped-workload",
     argv: ["products", "search", "--query", "<one missing capability>", "--updates"],
     doneWhen: "each requested role has primary evidence for at least one option or a documented reason to continue outside the current index",
@@ -293,7 +298,7 @@ export const recommend: Command = (argv, ctx) => runCommand(ctx, "recommend", ar
     ...formAssignments,
     inventory_size: index.products.length, indexes: health.sources,
     ...alternatives, role_searches,
-    emerging: { new_listings: matchingAdditions(fresh, health.healthy), sources: news?.sources ?? [], leads, investigations: checks, history_complete: false },
+    emerging: { new_listings: matchingAdditions(fresh, health.healthy && (!terms.named || searches.some(s => s.terms.phrase))), sources: news?.sources ?? [], leads, investigations: checks, history_complete: false },
     products, facts, research, fit: "not_assessed",
   };
   return { parts: {

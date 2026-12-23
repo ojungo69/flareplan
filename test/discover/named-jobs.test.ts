@@ -19,18 +19,18 @@ afterEach(async () => {
 });
 
 interface Advice {
-  options: { id: string; products: string[]; unmapped_role_indexes?: number[] }[];
+  options: { id: string; products: string[]; mapped_role_indexes?: number[]; unmapped_role_indexes?: number[] }[];
   inferred_capabilities: string[];
   unconfirmed_capabilities?: string[];
-  baseline: { unmapped: string[] };
+  baseline: { products: string[]; unmapped: string[] };
   products: { slug: string }[];
-  role_searches: { candidates: string[]; supported_by: string[]; inferred_capabilities: string[]; researched: string | null }[];
+  role_searches: { candidates: string[]; supported_by: string[]; inferred_capabilities: string[]; researched: string | null; new_listings: string[] | null }[];
 }
 const denied = async (): Promise<never> => { throw new Error("offline"); };
-async function recommend(query: string | string[], roles: string[] = [], current: string[] = []) {
+async function recommend(query: string | string[], roles: string[] = [], current: string[] = [], flags: string[] = []) {
   let raw = "";
   await main(["recommend", "--json", "--offline", ...(typeof query === "string" ? ["--query", query] : query), ...(roles.length ? ["--roles", roles.join(",")] : []),
-    ...(current.length ? ["--current", current.join(",")] : [])],
+    ...(current.length ? ["--current", current.join(",")] : []), ...flags],
   { cwd: dir, now: "2026-12-23T00:00:00.000Z", exec: denied, fetcher: denied, stdout: chunk => { raw += chunk; } });
   const env = Envelope.parse(JSON.parse(raw));
   return { env, advice: env.results[0] as Advice };
@@ -45,13 +45,12 @@ it.each(every)("takes %s as the job it names and reads nothing else into it", id
   expect([...splitGoal(goal, [id]).roles[0]!.capabilities]).toEqual([id]);
 });
 
-it.each(every)("does not let a role bring back %s once the request has refused it by that ID", id => {
-  for (const refusal of [`Do not use ${id}.`, `${id} is not needed.`, `${id}は使わない。`]) {
-    const { terms, roles } = splitGoal(goal + " " + refusal, [id, "object-storage"]);
-    const others = id === "object-storage" ? [] : ["object-storage"];
-    expect([...terms.capabilities], refusal).toEqual(others);
-    expect(roles[0], refusal).toMatchObject({ capabilities: new Set(), declinedFeature: true });
-  }
+it.each([
+  ["No order may be lost, so never run the queue without a dead-letter queue.", "dead-letter"],
+  ["We cannot ship without strong-consistency.", "strong-consistency"],
+  ["No key-value read may return a stale price.", "key-value"],
+])("reads an ID in the request as words, so it cannot refuse a job that needs it: %s", (text, id) => {
+  expect([...splitGoal(text, [id]).terms.capabilities]).toEqual([id]);
 });
 
 it.each([
@@ -59,6 +58,13 @@ it.each([
   ["No image resizing.", "image-transformation"], ["No object expiration.", "object-lifecycle"], ["Do not use video streaming.", "video-streaming"],
 ])("applies a refusal in words to a job named by its ID: %s", (refusal, id) => {
   expect([...splitGoal(goal + " " + refusal, [id, "key-value"]).terms.capabilities]).toEqual(["key-value"]);
+});
+
+it("neither searches for a refused job nor claims that it has no new listing", async () => {
+  const { env, advice } = await recommend(goal + " No web search.", ["public-web-search"]);
+  expect(advice).toMatchObject({ options: [], inferred_capabilities: [], role_searches: [{ candidates: [], supported_by: [], new_listings: null }] });
+  expect(advice.products.map(p => p.slug)).not.toContain("web-search");
+  expect(env.actions.map(a => a.why.template)).not.toContain("recommend.name-jobs");
 });
 
 it("keeps the SQL job open when the request only refuses one database", () => {
@@ -154,6 +160,26 @@ it.each([
   expect(advice.unconfirmed_capabilities).toEqual([other]);
 });
 
+it.each([
+  ["Ingest sensor readings into Apache Iceberg tables.", "streaming-ingestion", ["basin-pipelines", "r2", "basin-catalog"]],
+  ["Run untrusted JavaScript snippets from each tenant.", "isolated-code-execution", ["dynamic-workers"]],
+  ["Stop bots on the signup form and rate limit repeated attempts.", "form-bot-check", ["turnstile", "waf"]],
+  ["Build a service that loads customer logic at runtime.", "runtime-worker-loading", ["dynamic-workers"]],
+  ["Give every student a terminal.", "isolated-linux-commands", ["sandbox"]],
+])("lets the wording say how a job named by its ID has to be done: %s", async (text, id, products) => {
+  const { advice } = await recommend(text, [id]);
+  expect(advice.options.map(o => o.products)).toContainEqual(products);
+});
+
+it("reads how a job has to be done from a role in plain words as well", async () => {
+  const { advice } = await recommend("Protect signup.", ["form-bot-check", "rate limit form submissions"]);
+  expect(advice.options.map(o => o.products)).toContainEqual(["turnstile", "waf"]);
+});
+
+it("takes an ID as a job only when it is a role, not when it is the whole request", () => {
+  expect(splitGoal("signed-object-upload", []).terms.capabilities).toEqual(new Set());
+});
+
 it("still lets the wording limit a job named by its ID", async () => {
   const { advice } = await recommend("Bookings live in our existing Postgres database.", ["single-winner"]);
   expect(advice.options.map(o => o.id)).toContain("existing-authority");
@@ -174,4 +200,80 @@ it("does not call a recorded requirement unconfirmed", async () => {
   const { env, advice } = await recommend(["--requirement", "REQ-files"], ["transactional-email"]);
   expect(env.errors).toEqual([]);
   expect(advice).toMatchObject({ declared_capabilities: ["object-storage"], unconfirmed_capabilities: ["visitor-admission"] });
+});
+
+const replaceable = products.filter(p => p.id !== "workers" && p.capabilities.length);
+it.each(replaceable.map(p => p.id))("offers no design with %s once the agent has ruled it out", async id => {
+  const does = replaceable.find(p => p.id === id)!.capabilities.map(c => c.capability).slice(0, 4);
+  const offered = async (flags: string[]) => (await recommend(goal, does, [], flags)).advice.options.flatMap(o => o.products);
+  expect(await offered([])).toContain(id);
+  expect(await offered(["--exclude", id])).not.toContain(id);
+  // The commercial listing of the same product counts too, whatever it is called.
+  const otherNames: Record<string, string> = { sandbox: "product:sandboxes", "cloudflare-one/access-controls/policies": "product:access" };
+  expect(await offered(["--exclude", otherNames[id] ?? "product:" + id])).not.toContain(id);
+});
+
+it("rules out every service of a family by the name of the family", async () => {
+  for (const family of ["basin", "product:data-platform"]) {
+    const { advice } = await recommend(goal, ["streaming-ingestion", "iceberg-analytics"], [], ["--exclude", family]);
+    expect(advice.options.flatMap(o => o.products).filter(p => p.startsWith("basin"))).toEqual([]);
+  }
+  const { advice } = await recommend(goal, ["streaming-ingestion"], [], ["--exclude", "basin-sql"]);
+  expect(advice.options.flatMap(o => o.products)).toContain("basin-pipelines");
+});
+
+it("keeps a product in use in the current stack when it is ruled out, and offers it nowhere else", async () => {
+  const { advice } = await recommend("Store files in R2.", ["object-storage"], ["r2", "kv"], ["--exclude", "r2"]);
+  expect(advice).toMatchObject({ baseline: { products: ["r2", "kv"] }, options: [], role_searches: [{ supported_by: [] }] });
+  expect(advice.products.map(p => p.slug)).not.toContain("r2");
+});
+
+it("asks for no replacement when every job is covered without the product ruled out", async () => {
+  const { env, advice } = await recommend(goal, ["object-storage"], [], ["--exclude", "kv"]);
+  expect(advice.options[0]).toMatchObject({ products: ["r2"] });
+  expect(env.actions.map(a => a.why.template)).not.toContain("recommend.unmapped-workload");
+});
+
+it("does not pass off plain files as the Iceberg tables a request names", async () => {
+  const { advice } = await recommend("Ingest sensor readings into Apache Iceberg tables.", ["streaming-ingestion"], [], ["--exclude", "basin-catalog"]);
+  expect(advice.options).toEqual([]);
+});
+
+it("still needs a shell for a build when Sandbox itself is ruled out", async () => {
+  const { advice } = await recommend("Run JavaScript builds for each pull request.", ["isolated-code-execution"], [], ["--exclude", "sandbox"]);
+  expect(advice.options.map(o => o.id)).not.toContain("runtime-script");
+});
+
+it("designs the permitted jobs together when the request refuses another", async () => {
+  const { advice } = await recommend(goal + " No web search.", ["object-storage", "key-value", "public-web-search"]);
+  expect(advice.options.map(o => o.products.toSorted())).toContainEqual(["kv", "r2"]);
+});
+
+it("leaves a job open when the product it cannot run without is ruled out", async () => {
+  const { env, advice } = await recommend(goal, ["iceberg-catalog"], [], ["--exclude", "r2"]);
+  expect(advice).toMatchObject({ options: [], profile: { excluded_products: ["r2"] }, role_searches: [{ supported_by: [] }] });
+  expect(env.actions.map(a => a.why.template)).toContain("recommend.unmapped-workload");
+});
+
+it("says when it does not know a product it was told to leave out", async () => {
+  const { env, advice } = await recommend(goal, ["object-storage"], [], ["--exclude", "r3"]);
+  expect(advice).toMatchObject({ profile: { excluded_products: [], unrecognized_products: 1 } });
+  expect(env.actions.map(a => a.why.template)).toContain("recommend.confirm-product-ids");
+  const { env: refused } = await recommend(goal, [], [], ["--exclude", "r2,r2"]);
+  expect(refused.errors[0]).toMatchObject({ code: "E_VALIDATION", path: "--exclude" });
+});
+
+const unreviewed = "manage dns records";
+it("plans the jobs it can cover together and leaves the one without a reviewed product open", async () => {
+  const { env, advice } = await recommend(goal, ["sql-relational", "transactional-email", unreviewed]);
+  expect(advice.options).toMatchObject([{ id: "single-service" }, { id: "partial-roles", products: ["d1", "email-service"], mapped_role_indexes: [0, 1], unmapped_role_indexes: [2] }]);
+  expect(advice.options.map(o => o.id)).not.toContain("complementary-roles");
+  expect(env.actions.map(a => a.why.template)).toContain("recommend.unmapped-workload");
+});
+
+it.each(jobs)("keeps a design for %s when another job has none", async id => {
+  const { advice } = await recommend(goal, [id, id === "object-storage" ? "transactional-email" : "object-storage", unreviewed]);
+  for (const [index, job] of advice.role_searches.entries()) {
+    if (job.supported_by.length) expect(advice.options.some(o => o.mapped_role_indexes?.includes(index)), advice.role_searches[index]!.supported_by.join()).toBe(true);
+  }
 });

@@ -32,7 +32,7 @@ export const HELP = {
   recommend: {
     summary: "Compare designs for your project and plan. Use --roles for separate jobs, --archive for launch research, --lang ja for Japanese labels and --json for evidence.",
     usage: [
-      "flareplan recommend --query <goal> [--roles <job,job>] [--current <id,id>] [--workers-plan free|paid] [--zone-plan free|pro|business|enterprise] [--ga-only] [--offline | --archive]",
+      "flareplan recommend --query <goal> [--roles <job,job>] [--current <id,id>] [--exclude <id,id>] [--workers-plan free|paid] [--zone-plan free|pro|business|enterprise] [--ga-only] [--offline | --archive]",
       "flareplan recommend --project --query <goal> [--repo <directory>] [--offline | --archive]",
       "flareplan recommend --requirement REQ-… [--query <extra context>] [--offline | --archive]",
     ],

@@ -111,11 +111,27 @@ function chooseRoles(products: Products, current: string[], required: Set<string
   };
 }
 
+/** A job without a reviewed product must not keep the others from being designed together, nor look like one that is done. */
+function partialRoles(products: Product[], current: string[], required: Set<string>, limits: { groups: string[][]; ga: boolean },
+  missing: string[], candidates: Option[]): Option | undefined {
+  if (!missing.length) return;
+  const possible = new Set([...required].filter(cap => products.some(p => supportsRole(products, p.slug, cap)) &&
+    dependencies(new Set([cap])).every(d => supportsRole(products, d.product, d.capability))));
+  const joint = chooseRoles(products, current, possible, { ...limits, groups: limits.groups.filter(g => g.length) }, missing, candidates);
+  return joint && {
+    ...joint, id: "partial-roles",
+    when: "These products cover some of the jobs, and their documented conditions hold.",
+    benefit: "The covered jobs can be planned while the open ones are researched.",
+    skip_when: "An open job turns out to need a different design for the others.",
+  };
+}
+
 export function compareDesigns(candidates: Option[], products: Products, current: string[], required: Set<string>,
   limits: { groups: string[][]; ga: boolean; omit: Set<string>; partial?: boolean; unconfirmed?: string[]; suppliedVectors?: boolean }) {
   const eligible = products.filter(p => !limits.omit.has(p.slug));
   const baseline = { products: current, ...coverage(current, eligible, required) };
-  const pair = chooseRoles(eligible, current, required, limits, baseline.unmapped, candidates);
+  const choose = limits.groups.every(g => g.length) ? chooseRoles : partialRoles;
+  const pair = choose(eligible, current, required, limits, baseline.unmapped, candidates);
   const options = [...candidates];
   if (pair && !options.some(o => o.id === "existing-authority" || (pair.products.every(slug => o.products.includes(slug))
     && (pair.id !== "existing-roles" || o.products.length === pair.products.length)))) {

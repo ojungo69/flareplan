@@ -1,5 +1,6 @@
 import type { adviceEvidence } from "./advice-evidence.ts";
 import { goalQuery } from "./goal.ts";
+import { searchWords } from "./lexicon.ts";
 import type { ProductIndex } from "./product-index.ts";
 import { relevance, searchProducts } from "./product-search.ts";
 import { dependencies } from "./dependencies.ts";
@@ -55,7 +56,7 @@ export function roleSearches(roles: ReturnType<typeof goalQuery>[], directory: P
     const candidates = top.map(p => p.id);
     const fresh = ranked.filter(p => added.has(p.id)).map(p => p.id);
     const existing = ranked.filter(p => current.includes(p.id)).slice(0, 2).map(p => p.id);
-    return { index, terms, candidates, current: existing, new_listings: matchingAdditions(fresh, complete) };
+    return { index, terms, candidates, current: existing, new_listings: matchingAdditions(fresh, complete && !!terms.phrase) };
   });
 }
 
@@ -63,23 +64,23 @@ type RoleSearches = ReturnType<typeof roleSearches>;
 type Products = Awaited<ReturnType<typeof adviceEvidence>>["products"];
 
 /**
- * Preserve all jobs for a shared product in a single bounded documentation read. Read the product reviewed for a job. The
- * other candidates share a word with it at most, so they are worth a read only while the job has no such product.
+ * Which products to read up on, most important first, and all the jobs each one is read for. That is the product reviewed
+ * for a job. The other candidates share a word with it at most, so they are worth a read only while it has no such product.
  */
 export function researchFocus(roles: RoleSearches, products: Products, omit: Set<string>, extra: Map<string, { phrase: string }>) {
   const targets = new Map<string, string[]>();
-  const open = new Set<string>();
-  for (const role of roles) {
+  const read = (id: string, { terms }: RoleSearches[number]) => targets.set(id, [...(targets.get(id) ?? []), terms.phrase]);
+  const jobs = roles.map(role => {
     const [reviewed] = supporters(role, products, omit);
-    const first = reviewed ?? role.candidates[0];
-    if (first) targets.set(first, [...(targets.get(first) ?? []), role.terms.phrase]);
-    if (!reviewed) for (const id of role.candidates) open.add(id);
-  }
+    return { role, ids: reviewed ? [reviewed] : role.candidates };
+  });
+  for (const { role, ids } of jobs) for (const id of ids.slice(0, 1)) read(id, role);
+  for (const { role, ids } of jobs) for (const id of ids.slice(1)) read(id, role);
   for (const [slug, focus] of extra) {
     const primary = targets.get(slug);
     if (primary && !primary.includes(focus.phrase)) primary.push(focus.phrase);
   }
-  return { priority: new Map([...targets].map(([slug, phrases]) => [slug, goalQuery(phrases.join(". "))])), open };
+  return new Map([...targets].map(([slug, phrases]) => [slug, goalQuery(phrases.map(searchWords).join(". "))]));
 }
 
 export function supportsRole(products: Products, id: string, capability: string) {

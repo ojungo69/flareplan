@@ -14,12 +14,13 @@ import { loadCatalog } from "./catalog.ts";
 import { capabilitiesSource } from "../protocol/requirements.ts";
 import { environmentsDiffer, envProducts, productsInUse, unconfirmedProducts } from "./discover.ts";
 
+export const productIds = z.array(z.string().max(500).refine(id => isProductId(id) && shownAsIs(id))).min(1).max(32)
+  .refine(ids => new Set(ids).size === ids.length).optional();
 export const profileFields = {
   workers_plan: z.enum(["free", "paid"]).optional(),
   zone_plan: z.enum(["free", "pro", "business", "enterprise"]).optional(),
   ga_only: z.boolean().optional().describe("Flag previews and unverified stages against a general-availability requirement."),
-  current_products: z.array(z.string().max(500).refine(id => isProductId(id) && shownAsIs(id))).min(1).max(32)
-    .refine(ids => new Set(ids).size === ids.length).optional().describe("Distinct existing listing IDs such as workers, d1 or r2."),
+  current_products: productIds.describe("Distinct existing listing IDs such as workers, d1 or r2."),
 };
 const SavedProfile = z.strictObject({ version: z.literal(1), ...profileFields });
 

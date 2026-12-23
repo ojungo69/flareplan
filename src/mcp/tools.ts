@@ -91,6 +91,7 @@ export function createServer(options: McpOptions) {
         ...(input.query ? [`--query=${input.query}`] : []), ...(input.requirement ? [`--requirement=${input.requirement}`] : []),
         ...(input.roles ? [`--roles=${input.roles.join(",")}`] : []),
         ...(input.current_products ? [`--current=${input.current_products.join(",")}`] : []),
+        ...(input.excluded_products ? [`--exclude=${input.excluded_products.join(",")}`] : []),
         ...(input.workers_plan ? [`--workers-plan=${input.workers_plan}`] : []),
         ...(input.zone_plan ? [`--zone-plan=${input.zone_plan}`] : []),
       ], Boolean(input.project || input.requirement));

@@ -364,7 +364,8 @@ Try this request in Codex, Claude Code, Grok Build, Antigravity or Oh My Pi.
 > a recent alternative and the conditions that would change your choice.
 
 Call `flareplan_recommend` with a goal. On an unpinned server, omit `project` and describe the stack with
-`current_products`. These IDs come from `flareplan_products`.
+`current_products`. After version 0.10.1, list the products you must not use in `excluded_products`. FlarePlan
+recognizes few refusals in the wording of the goal. These IDs come from `flareplan_products`.
 
 ```json
 {
@@ -380,8 +381,9 @@ product-neutral phrase. Versions after 0.10.1 also take a capability ID, exactly
 `object-storage`. Prefer it when one fits. The agent has read the request, and the tool only matches its wording:
 [on 24 everyday requests](eval/service-selection.md#what-happens-on-requests-it-has-never-seen) IDs found every expected
 service in one design 22 times, phrases 14 times and the request alone 4 times. With an ID among the roles, the roles
-decide what is needed. The wording of `query` still sets limits, such as a refused service or an existing database. When
-you name no job or one is not recognized, the `recommend.name-jobs` Action returns the list of IDs.
+decide what is needed. The wording of `query` still says how it has to be done, such as in an existing database or as
+Iceberg tables. An ID counts only as a whole role, never inside `query`. When you name no job or one is not recognized,
+the `recommend.name-jobs` Action returns the list of IDs.
 Keep optional improvements out of the required roles. The CLI uses a comma-separated value such as
 `--roles "object creation notifications,SQL database"`. This surfaces the queue dependency between an R2
 notification and a downstream write. Check delivery retries, duplicate handling and SQL consistency separately.
@@ -546,8 +548,8 @@ windows. It normally shows up to two matches per source, with up to four for dis
 matches. It searches the original goal and each job separately. Once a job is named by its ID, it searches the jobs only.
 In `emerging.leads`, `role_indexes` lists the jobs that matched the visible title or excerpt, starting at zero.
 The subset `direct_role_indexes` identifies jobs whose own technical terms appeared there. A word variant
-or adjacent pair can match. For a job named by its ID, any phrase the vocabulary lists for that capability counts, so a
-general phrase can match an unrelated article. Other jobs may have matched through a related term or translation. Check the
+or adjacent pair can match. For a job named by its ID, the phrases the vocabulary lists for that capability count, and one
+of them can still turn up in an unrelated article. Other jobs may have matched through a related term or translation. Check the
 excerpt for scope and verify the feature in current documentation. The second slot favors a job missing from the first. An empty `product_ids` can mean a service is still
 unlisted or a name is ambiguous. Read the article before attributing a feature to a product.
 Archive runs look for relevant product names and job phrases in official sitemap URLs.

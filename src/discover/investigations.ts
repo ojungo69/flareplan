@@ -1,5 +1,6 @@
 import type { citePages } from "../commands/products.ts";
 import type { adviceEvidence } from "./advice-evidence.ts";
+import { searchWords } from "./lexicon.ts";
 import { localQuery } from "./product-search.ts";
 import { directRoleMatcher, type recentOptions } from "./recent-options.ts";
 import { allowedLead, canInvestigate, type compareRoles, leadSubject } from "./role-comparisons.ts";
@@ -58,7 +59,7 @@ export function launchResearch(terms: Job, roles: Roles, leads: Lead[], fresh: s
     if (!product || (!focus.has(product) && focus.size >= 2)) continue;
     focus.set(product, [...focus.get(product) ?? [], phrase]);
   }
-  return { trails, focus: new Map([...focus].map(([id, phrases]) => [id, localQuery(phrases.join(". "))])) };
+  return { trails, focus: new Map([...focus].map(([id, phrases]) => [id, localQuery(phrases.map(searchWords).join(". "))])) };
 }
 
 function documentCheck(row: Reading | undefined, trail: Trail, quotes: Map<string, string>) {

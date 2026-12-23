@@ -35,9 +35,9 @@ function fullest(url: string): string {
   return ["# Guide", ...facts, ...talk, ...terms.map((term, i) => long(`The service ${term}`, i))].join("\n\n");
 }
 
-async function reply(roles: string[], goal = `We need ${roles.join(", ")} for one application`, pages: Record<string, string> = {}) {
+async function reply(roles: string[], goal = `We need ${roles.join(", ")} for one application`, pages: Record<string, string> = {}, flags: string[] = []) {
   let raw = "";
-  await main(["recommend", "--json", "--query", goal, "--roles", roles.join(","), "--current", "workers"], {
+  await main(["recommend", "--json", "--query", goal, "--roles", roles.join(","), "--current", "workers", ...flags], {
     cwd: ".", now: "2026-12-23T00:00:00.000Z", stdout: chunk => { raw += chunk; },
     exec: async () => { throw new Error("no account"); },
     fetcher: async url => ({ status: 200, finalUrl: url.href, body: pages[url.href] ?? fullest(url.href), contentType: url.href === BLOG ? "application/rss+xml" : "text/markdown" }),
@@ -78,9 +78,9 @@ it("shows the announcements for the jobs the agent named, not for other words in
 });
 
 interface Advice {
-  emerging: { new_listings: string[] | null; leads: { title_ref: string; direct_role_indexes: number[] }[] };
+  emerging: { new_listings: string[] | null; leads: { product_ids: string[]; direct_role_indexes: number[] }[]; investigations: { product: string | null }[] };
   role_searches: { candidates: string[]; supported_by: string[]; new_listings: string[] | null }[];
-  research: { slug: string }[];
+  research: { slug: string; excerpts: { quote_ref: string }[] }[];
 }
 const goal = "Build what we described.";
 /** Adds listings that were not there when the packaged index was reviewed. */
@@ -115,12 +115,52 @@ it("keeps reading while no candidate covers all that a job asks for", async () =
   // R2 is reviewed for the storage half only, so it settles nothing.
   expect(job).toMatchObject({ candidates: expect.arrayContaining(["r2"]), supported_by: [] });
   expect(advice.research.map(r => r.slug)).toEqual(expect.arrayContaining(job!.candidates));
+  // Each is read for the job. The goal's own words appear on none of these pages.
+  for (const { excerpts } of advice.research) expect(excerpts.length).toBeGreaterThan(0);
 });
 
+it("reads the reviewed product of every job before the other candidates of an open one", async () => {
+  const pages = launched(["Object Storage Vault", "Object storage for files nobody opens"]);
+  const advice = await advise(["manage dns records", "translate the weather", "object-storage", "transactional-email"], pages);
+  expect(advice.role_searches[2]!.candidates[0]).toBe("object-storage-vault");
+  expect(advice.research.map(r => r.slug)).toEqual(expect.arrayContaining(["r2", "email-service"]));
+});
+
+it("looks in the documentation for the phrases an ID stands for", async () => {
+  const text = "Retry delivery when a consumer fails, and move slow work into a background job.";
+  const env = await reply(["async-messaging"], goal, { [docs + "queues/"]: "# Queues\n\n" + text });
+  const { research } = env.results[0] as Advice;
+  const quotes = research.find(r => r.slug === "queues")!.excerpts.map(e => env.untrusted.find(u => u.source === e.quote_ref)?.text);
+  expect(quotes).toContain(text);
+});
+
+const headline = (title: string) => ({
+  [BLOG]: `<rss><channel><item><title>${title}</title><link>https://blog.cloudflare.com/news/</link></item></channel></rss>`,
+  [CHANGELOG]: "# Changelog", [WRANGLER]: "# wrangler",
+});
 it.each([
   ["browser-page-export", "Take a screenshot of any page in one call"], ["single-winner", "Settle simultaneous writes without a race condition"],
   ["transactional-email", "Send email from your application"],
 ])("finds the news for %s in the words an article uses for it", async (id, title) => {
-  const pages = { [BLOG]: `<rss><channel><item><title>${title}</title><link>https://blog.cloudflare.com/news/</link></item></channel></rss>`, [CHANGELOG]: "# Changelog", [WRANGLER]: "# wrangler" };
-  expect((await advise([id], pages)).emerging.leads).toMatchObject([{ direct_role_indexes: [0] }]);
+  expect((await advise([id], headline(title))).emerging.leads).toMatchObject([{ direct_role_indexes: [0] }]);
+});
+
+it.each([
+  ["isolated-linux-commands", "How to run user code in a JavaScript engine"], ["scheduled-execution", "What we learn from every day of attacks"],
+])("does not take an article as news for %s because of another capability or an everyday phrase", async (id, title) => {
+  const { leads } = (await advise([id], headline(title))).emerging;
+  expect(leads.flatMap(l => l.direct_role_indexes)).toEqual([]);
+});
+
+it("does not look for news about a job the request refuses", async () => {
+  const env = await reply(["public-web-search"], goal + " No web search.", headline("Introducing web search for your agents"));
+  expect((env.results[0] as Advice).emerging).toMatchObject({ leads: [], new_listings: null });
+});
+
+it("looks for something new when the usual product for a job is ruled out", async () => {
+  const pages = { ...launched(["Object Storage Vault", "Object storage for files nobody opens"]), ...headline("Object storage gets cheaper with R2") };
+  const advice = (await reply(["object-storage"], goal, pages, ["--exclude", "r2"])).results[0] as Advice;
+  expect(advice.emerging.investigations.map(i => i.product)).toContain("object-storage-vault");
+  expect(advice.emerging.leads.flatMap(l => l.product_ids)).not.toContain("r2");
+  expect(advice.research.map(r => r.slug)).not.toContain("r2");
 });

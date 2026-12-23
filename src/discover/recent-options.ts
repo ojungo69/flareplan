@@ -8,7 +8,7 @@ import { untrustedText, UNTRUSTED_TEXT_MAX } from "../core/output.ts";
 import { escapeRe } from "../core/redact.ts";
 import type { Action, Untrusted } from "../core/schema/actions.ts";
 import { loadCatalog } from "./catalog.ts";
-import { capabilityId, englishKeyword, loadLexicon, requestedText } from "./lexicon.ts";
+import { capabilityId, englishKeyword, everyday, loadLexicon, requestedText } from "./lexicon.ts";
 import type { IndexedProduct } from "./product-index.ts";
 import { goalQuery } from "./goal.ts";
 import { citeLinks, publicationLinks, publicationSlice, reviewTopics } from "./release-signals.ts";
@@ -28,7 +28,7 @@ const weak = /^(?:objects?|requests?|files?|independent|events?|customers|at the
 const announcement = /\b(?:new|introduc\w+|announc\w+|launch\w*|preview|beta|available|availability)\b/i;
 const revision = /\b(?:deprecat\w+|breaking|remov\w+|migration|support\w*|limit\w*|pricing)\b/i;
 type Source = SourceWindow["source"];
-type Options = { archive: boolean; current: string[]; shortlist: string[]; topics?: string[]; roles?: string[] };
+type Options = { archive: boolean; current: string[]; shortlist: string[]; topics?: string[]; roles?: string[]; omit?: ReadonlySet<string> };
 
 // Preserve case and whole names. A documentation and a commercial listing can share a name.
 export function productNames(products: IndexedProduct[]) {
@@ -72,7 +72,7 @@ function articlePhrase(topics: Set<string>, text: string) {
 // Both forms can name catalog capabilities. Keep the original terms for direct matches.
 function lookupCapabilities(terms: ReturnType<typeof goalQuery>) {
   const spaced = terms.phrase.replaceAll(/(?<=[a-z0-9])-(?=[a-z0-9])/gi, " ");
-  if (spaced === terms.phrase) return terms.capabilities;
+  if (spaced === terms.phrase || capabilityId(terms.phrase)) return terms.capabilities;
   return new Set([...terms.capabilities, ...goalQuery(spaced).capabilities]);
 }
 
@@ -99,11 +99,11 @@ function taskPhrases(terms: ReturnType<typeof goalQuery>) {
 function taskPatterns(terms: ReturnType<typeof goalQuery>) {
   const direct: RegExp[] = [];
   const related: RegExp[] = [];
-  // An ID stands for all the wording its capability goes by. Articles say "resize images", never "image-transformation".
+  // An ID stands for the phrases its capability goes by. Articles say "resize images", never "image-transformation".
   const named = capabilityId(terms.phrase) !== undefined;
   for (const phrase of taskPhrases(terms)) {
     const pattern = new RegExp(englishKeyword(phrase.replaceAll("-", " ")).source.replaceAll(" ", "[ -]"), "i");
-    const group = named || pattern.test(terms.phrase) ? direct : related;
+    const group = pattern.test(terms.phrase) || (named && !everyday.test(phrase)) ? direct : related;
     group.push(pattern);
   }
   return { direct, related };
@@ -308,7 +308,8 @@ export async function recentOptions(fetcher: Fetcher, products: IndexedProduct[]
     if (source === "wrangler" && considered.wrangler >= 50) return;
     considered[source]++;
     const candidate = rank(source, item);
-    if (candidate) candidates.push(candidate);
+    const ruledOut = candidate?.product_ids.length && candidate.product_ids.every(id => options.omit?.has(id));
+    if (candidate && !ruledOut) candidates.push(candidate);
   });
   const untrusted: Untrusted[] = [];
   const actions: Action[] = [];

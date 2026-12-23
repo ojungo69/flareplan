@@ -14,7 +14,11 @@ interface Design {
   skip_when: string;
 }
 interface Need {
+  /** The words that may add a job. */
   text: string;
+  /** All the words of the request and its roles, which may say how a job has to be done. */
+  request: string;
+  noShell: boolean;
   shell: boolean;
   imageFlow: ReturnType<typeof goalQuery>["imageFlow"];
   suppliedVectors: boolean;
@@ -55,9 +59,13 @@ function design(id: string, products: string[], when: string, benefit: string, t
   return { id, products, when, benefit, tradeoff, skip_when };
 }
 
-function execution({ text, has, omit, shell: required }: Need): Design[] {
-  const shell = !omit.has("sandbox") && (required || has("isolated-linux-commands") || /\bbuilds?\b|ビルド/.test(text));
-  const { script, isolated } = executionSignals(text, has);
+// "Build a service that ..." asks for no build job. Among all the words of a request, look for builds that something runs.
+const buildJob = /\b(?:run|running|execute|untrusted|isolated|shell|code|javascript|typescript|project|ci) builds?\b|\bbuild (?:jobs?|steps?|scripts?|commands?)\b|ビルド(?:を実行|ジョブ|環境)/;
+
+function execution({ text, request, has, noShell, shell: required }: Need): Design[] {
+  const shell = !noShell && (required || has("isolated-linux-commands") || /\bbuilds?\b|ビルド/.test(text) || buildJob.test(request));
+  const { isolated } = executionSignals(text, has);
+  const { script } = executionSignals(request, has);
   const git = has("git-compatible-repositories") || /\bgit\b|リポジトリ/.test(text);
   const out = [];
   if (!shell && has("runtime-worker-loading") && has("durable-multistep-execution")) {
@@ -87,7 +95,7 @@ function execution({ text, has, omit, shell: required }: Need): Design[] {
   return out;
 }
 
-function coordination({ text, has, current, semantics, external: retain, overlaps }: Need): Design[] {
+function coordination({ text, request, has, current, semantics, external: retain, overlaps }: Need): Design[] {
   const win = has("single-winner") || has("atomic-conditional-write") || /double[ -]book|二重予約|重複予約|同じ枠/.test(text);
   const live = has("per-entity-serialization") || /websockets?|リアルタイム|live updates|同時編集/.test(text);
   const db = has("external-db-acceleration") || /\b(postgres(?:ql)?|mysql)\b/.test(text);
@@ -107,7 +115,7 @@ function coordination({ text, has, current, semantics, external: retain, overlap
     "The invariant fits a single database constraint or guarded statement.", "Keep one SQL authority and verify which write actually won.",
     "Prove the affected rows, retry handling and schema under concurrent requests.", "A fixed-slot uniqueness constraint cannot represent arbitrary overlaps.");
   const complex = overlaps || semantics?.slot_model === "arbitrary-overlap";
-  if (live && !win && has("sql-relational") && /report|shared|joins?|集計|横断/.test(text)) out.push(design("live-and-report", ["durable-objects", "d1"],
+  if (live && !win && has("sql-relational") && /report|shared|joins?|集計|横断/.test(request)) out.push(design("live-and-report", ["durable-objects", "d1"],
     "Each room owns live updates and a separate database serves cross-room reports.",
     "Order changes within one Durable Object per room and project committed results to shared SQL tables in D1.",
     "Make the projection idempotent, handle missed updates and measure reporting lag.",
@@ -153,11 +161,11 @@ function storage({ has, current, text }: Need): Design[] {
   return out;
 }
 
-function analytics(text: string, has: Need["has"], writes: Need["writes"]): Design[] {
+function analytics({ text, request, has, writes }: Need): Design[] {
   if (!(has("streaming-ingestion") || has("iceberg-analytics") || /iceberg|parquet|data lake|データレイク/.test(text))) return [];
   const out = [];
   const ingest = has("streaming-ingestion") || /\bingest(?:ing)?\b|streaming (?:data|events?|records?) (?:in)?to\b|取り込(?:みたい|む|んで)/.test(text);
-  const catalog = has("iceberg-catalog") || has("iceberg-analytics") || /iceberg/.test(text);
+  const catalog = has("iceberg-catalog") || has("iceberg-analytics") || /iceberg/.test(request);
   if (ingest && (writes.size ? writes.has("iceberg-write") : catalog)) out.push(design("managed-tables", ["basin-pipelines", "r2", "basin-catalog"],
     "Streaming events should become open tables readable by an external engine.",
     "Use Basin Pipelines to transform records and write Iceberg tables in R2 through Basin Catalog.",
@@ -172,7 +180,8 @@ function analytics(text: string, has: Need["has"], writes: Need["writes"]): Desi
   return out;
 }
 
-function processing({ text, has, semantics, writes }: Need): Design[] {
+function processing(need: Need): Design[] {
+  const { text, has, semantics } = need;
   const steps = has("durable-multistep-execution") || /multi[- ]step|wait for approval|複数ステップ|承認待ち|承認を待/.test(text);
   const buffer = has("async-messaging") || (/webhooks?|ウェブフック/.test(text) && /retr(?:y|ies)|idempoten|再試行|リトライ/.test(text)) || has("dead-letter") || /backpressure|burst|backlog|バースト|バックログ|流量制御/.test(text);
   const replay = has("durable-event-replay") || /replay|re-read|再生可能|再読|再処理|リプレイ/.test(text) && /events?|log|stream|consumers?|イベント|ログ|ストリーム|消費者/.test(text);
@@ -180,7 +189,7 @@ function processing({ text, has, semantics, writes }: Need): Design[] {
   if (replay) out.push(design("event-history", ["k2"],
     "Independent readers need retained events and replay.", "Test a durable log with separate consumer positions.",
     "Check beta access, subscription offsets and retention. Handle duplicates and leave time to catch up before records expire.", "Only one successful delivery per job is needed or previews are forbidden."));
-  out.push(...analytics(text, has, writes));
+  out.push(...analytics(need));
   if (steps && buffer) out.push(design("admit-and-resume", ["queues", "workflows"],
     "Bursty arrivals start independent, long-running processes.", "Buffer ingress with Queues and resume each process in Workflows.",
     "Deduplicate workflow starts and handle poison messages and replayed steps.", "The producer can start each workflow directly at the expected peak."));
@@ -265,7 +274,7 @@ function delivery({ has, text, current, imageFlow }: Need): Design[] {
   return out;
 }
 
-function visitors({ has, text }: Need): Design[] {
+function visitors({ has, text, request }: Need): Design[] {
   const out = [];
   const bot = has("form-bot-check") || /form spam|フォームスパム/.test(text);
   if (bot && has("static-site-form-handler")) out.push(design("pages-form-check", ["pages", "turnstile"],
@@ -274,7 +283,7 @@ function visitors({ has, text }: Need): Design[] {
     "Check the route, token handling, runtime compatibility and failure behavior.",
     "The existing backend already handles submissions or a separate service must receive them."));
   const surge = has("visitor-admission") || /waiting room|virtual queue|admission control|待合室|入場制限|順番待ち/.test(text);
-  if (bot && /rate limit|brute force|レート制限|連打/.test(text)) out.push(design("form-abuse", ["turnstile", "waf"],
+  if (bot && /rate limit|brute force|レート制限|連打/.test(request)) out.push(design("form-abuse", ["turnstile", "waf"],
     "A public form needs a human challenge and independent request limits.", "Validate Turnstile server-side and constrain repeated requests at the edge.",
     "Check zone entitlements, false positives and bypass paths.", "The existing server limits already cover the abuse pattern."));
   if (surge) out.push(design("visitor-admission", ["waiting-room"],
@@ -337,9 +346,8 @@ function edge({ has }: Need): Design[] {
 
 export function designs(terms: ReturnType<typeof goalQuery>, current: string[], req?: RequirementInput) {
   const capabilities = new Set([...terms.capabilities, ...req?.capabilities ?? []]).difference(terms.blocked);
-  const text = requestedText(terms.wording).t;
   const need = {
-    text, current, imageFlow: terms.imageFlow, suppliedVectors: terms.suppliedVectors, shell: terms.shell,
+    text: requestedText(terms.wording).t, request: requestedText(terms.phrase + ". " + terms.wording).t, noShell: terms.excluded.includes("shell"), current, imageFlow: terms.imageFlow, suppliedVectors: terms.suppliedVectors, shell: terms.shell,
     omit: terms.omit, blocked: terms.blocked, writes: terms.writes, semantics: req?.semantics,
     external: terms.external, overlaps: terms.overlaps, has: (cap: string) => capabilities.has(cap),
   };
@@ -351,6 +359,8 @@ export function designs(terms: ReturnType<typeof goalQuery>, current: string[], 
     const needed = dependencies(capabilities).filter(d => p.capabilities.some(c => c.capability === d.feature)).map(d => d.product);
     if (needed.some(id => terms.omit.has(id))) continue;
     if (!p.capabilities.some(c => capabilities.has(c.capability))) continue;
+    // Without a catalog the ingestion service cannot write the Iceberg tables the request names.
+    if (p.id === "basin-pipelines" && (need.writes.has("iceberg-write") || /iceberg/.test(need.request))) continue;
     candidates.push(design("single-service", [p.id, ...needed], "The documented conditions for the requested capability apply.",
       needed.length ? "Evaluate the service together with the products it cannot run without." : "Evaluate the service alone before adding dependencies.",
       "Check the cited conditions and the project's limits.", "A hard requirement remains uncovered."));

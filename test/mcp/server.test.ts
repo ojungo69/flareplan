@@ -105,6 +105,13 @@ describe("local MCP stdio", () => {
     expect(await readdir(tmp)).not.toContain("state");
   });
 
+  it("leaves out the products an MCP client rules out", async () => {
+    const client = await connect();
+    const { e } = await call(client, "recommend", { query: "Keep our files.", roles: ["object-storage", "key-value"], excluded_products: ["r2"] });
+    expect(e.results[0]).toMatchObject({ profile: { excluded_products: ["r2"] }, role_searches: [{ supported_by: [] }, { supported_by: ["kv"] }] });
+    expect(JSON.stringify((e.results[0] as { options: unknown }).options)).not.toContain('"r2"');
+  });
+
   it("returns launch leads and separate plan passages to a public MCP client without changing its project", async () => {
     const docs = "https://developers.cloudflare.com/";
     const product = docs + "orbit/";
