@@ -112,8 +112,10 @@ $1.62 instead of $1.09 with Sonnet.
 
 ## What it does not do
 
-- **It does not choose products.** Current agents with Cloudflare's own plugin and documentation search already do that
-  well. An earlier FlarePlan tried to improve on them and did not.
+- **It does not choose products.** Opus 5.6 and Sonnet 5.6 with Cloudflare's own plugin and documentation search already do that
+  well, even from a request of one line. Write the facts that decide, such as who uses it, how much and how fast, into the
+  project's README once. Codex did it less well until [one sentence](docs/evidence.md#when-the-request-is-one-plain-line) told it
+  to look first. An earlier FlarePlan tried to improve on the agents' choice and did not.
 - **It does not start by itself.** The offer comes when somebody works in the project after the day has passed.
 - **It does not watch a running job.** It makes agents build a message that reaches you, and it asks about jobs that have
   none.

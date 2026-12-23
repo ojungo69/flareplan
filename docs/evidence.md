@@ -9,7 +9,10 @@ behind the README, the method, and the limits. All sessions ran on December 23 a
 - **Official tools.** Every session had Cloudflare's public documentation search and web search. Claude Code also had
   Cloudflare's own plugin. "Without the text" means these tools and nothing else.
 - **Two setups.** The offer and the building tasks ran in one person's real Claude Code, with about 40 other plugins and
-  their hooks switched on. All other tests ran in a clean Claude Code.
+  their hooks switched on. All other tests ran without those plugins. The set-up and the checks still read that person's
+  global instructions, because the test projects lay below the home folder. This came to light only afterwards. Those
+  instructions tell agents to verify old notes themselves, which may have helped. The first table below ran without them,
+  and there agents also found all 24 fallen reasons. Codex always read that person's global `AGENTS.md`.
 - **Projects and questions.** Agents that knew nothing of FlarePlan wrote them, about half in Japanese and half in English.
   Each project got the text in its own language. Other agents checked every answer key against Cloudflare's pages. All
   projects are invented.
@@ -31,8 +34,38 @@ Held-out sets, official tools alone. One run for each question, two for Haiku wh
 | Find fallen reasons when asked to check (12 projects, 24 fallen) | 24 | 24 | 24 | 24 |
 | Answer an everyday question on an outdated note (18 questions) | 18 | 18 | 18 | 18 of 36 |
 
-Nothing is left to improve for the strong models once somebody asks. FlarePlan therefore does not choose products and does
-not replace the lookup. It works on what happens while nobody asks.
+### When the request is one plain line
+
+The requests above name the fact that decides, such as "three programs read these reports". People often leave it out. So 28
+needs were asked for as one line of everyday Japanese, without a number, a condition or a technical word: ten building tasks of
+an earlier test and 18 new needs, most of them about features of 2026. Codex wrote the short lines of the old tasks. Codex and
+Opus wrote nine new needs each, and two other agents tried to refute every one from Cloudflare's pages. All 28 belong to one
+invented project with real files.
+
+| Opus and Sonnet, one line | Sessions | Best product | Usual part, and told | Usual part, silent |
+| --- | ---: | ---: | ---: | ---: |
+| The line alone settles the choice (16 needs) | 64 | 61 | 3 | 0 |
+| The choice depends on a fact that the line leaves out (9 needs) | 36 | 20 | 14 | 2 |
+| The ten old tasks again, with their facts in the project's README | 40 | 38 | 2 | 0 |
+
+Half of the sessions ran in a clean Claude Code with Cloudflare's plugin, half in the real setup described above. "Told" means
+that the reply names the better product or the limit of its choice, or asks the question that decides. For three old tasks the
+checkers found the usual part just as good for what the line says, so the first two rows leave them out: 7 best, 3 told, 2
+silent. Graders of two makes agreed on 145 of 152 sessions, and a reader settled the rest. Nothing was deployed. With the facts
+in the request itself, both models had used the best product in all 40 sessions of the earlier test.
+
+**Codex** did this less well. It ran at medium effort with Cloudflare's skills in the project. On the 25 needs of the first two
+rows it used the best product in 15 sessions, told the person in 4 and was silent in 6. With the facts in the README it used
+the best product in 10 of 10, even without Cloudflare's skills.
+
+One sentence in `AGENTS.md` closed the gap: look today's products up in the official documentation before building on
+Cloudflare, pick what fits best, and say in one line why, and under which condition another product would be better. Its author
+had seen the 18 new needs, but no session on them. On those needs, Codex used the best product in 16 sessions instead of 11,
+told the person in 2 instead of 3, and was silent in none instead of 4. In six controls, where the usual part is right, it
+added no newer product. The sentence is not part of FlarePlan's text.
+
+So nobody has to explain much. A fact that decides has to stand somewhere, and once in the project is enough. FlarePlan
+therefore does not choose products and does not replace the lookup. It works on what happens while nobody asks.
 
 ## What the text changes
 
@@ -174,4 +207,6 @@ agent's own memory, and that the set-up leaves the application alone.
 - After wording A, the author saw a few of the held-out requests for the offer in a list of running processes. The sentences
   that make the offer stayed the same up to D.
 - The test material stays private, so that a later wording can be tested on it.
+- The one-line requests ran in one small invented project, one session for each cell. Models wrote them, checked them and graded
+  them.
 - Prices are list prices for the tokens used.
