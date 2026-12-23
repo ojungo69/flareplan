@@ -1,4 +1,5 @@
-import { expect, it } from "vitest";
+import sax from "sax";
+import { expect, it, vi } from "vitest";
 import type { Fetcher } from "../../../src/core/io.ts";
 import { fixtureFetcher } from "../../../src/collect/sources/fetcher.ts";
 import { readPublicationWindows } from "../../../src/collect/sources/publications.ts";
@@ -38,6 +39,60 @@ async function research(term: string, pages: Record<string, string> = base, opti
   const windows = await readPublicationWindows(url => { reads.push(url.href); return fetcher(url); }, term, options);
   return { reads, windows, blog: windows.find(w => w.source === "blog")!, changes: windows.find(w => w.source === "changelog")! };
 }
+
+it("preserves version numbers, case and underscores in current and archived Changelog links", async () => {
+  const names = ["orbit-v4.1-flash", "Orbit-v5.12.0", "Orbit_reports", "orbit_reports"];
+  const pages: Record<string, string> = { ...base };
+  const expected = names.map((name, i) => {
+    const number = i + 1;
+    const page = number === 1 ? changelog : changelog + number + "/";
+    pages[page] = changelogPage(number).replace("sample-" + number, name);
+    return changelog + "post/2026-11-01-" + name + "/";
+  });
+  const { changes, reads } = await research("storage", pages);
+  expect(changes).toMatchObject({ status: "ok", primary_status: "ok", matched: 4, skipped: 0, issues: [] });
+  expect(changes.items.map(row => row.url)).toEqual(expected);
+  expect(new Set(changes.items.map(row => row.stable_id)).size).toBe(4);
+  expect(reads.some(url => url.startsWith(changelog + "post/"))).toBe(false);
+});
+
+it.each([".hidden", "update.", "bad..slug", "nested/path", "update?next=1", "update#other", "bad%20link"])(
+  "keeps a malformed Changelog path partial alongside a valid release (%s)", async name => {
+    const invalid = post(2).replace("2026-11-01-sample-2", name);
+    const pages = { ...base, [changelog]: invalid + "\n\n" + changelogPage(1).replace("sample-1", "orbit-v4.1") };
+    const { changes } = await research("storage", pages, { archive: false });
+    expect(changes).toMatchObject({
+      status: "partial", primary_status: "partial", examined: 2, skipped: 1, matched: 1,
+      issues: [{ surface: "primary", reason: "unreadable_entries", count: 1 }],
+      items: [{ url: changelog + "post/2026-11-01-orbit-v4.1/" }],
+    });
+  });
+
+it("reads the current sitemap every time and reuses parsing only for identical public XML", async () => {
+  const a = site + "demo-archive-one/";
+  const b = site + "demo-archive-two/";
+  const pages = { ...base, [shard]: sitemap([a]), [a]: metadata(a, "First demo", "Example"),
+    [b]: metadata(b, "Next demo", "Example") };
+  const spy = vi.spyOn(sax, "parser");
+  try {
+    const firstRead = await research("demo", pages);
+    const calls = spy.mock.calls.length;
+    spy.mockClear();
+    const same = await research("demo", pages);
+    expect(spy.mock.calls.length).toBeLessThan(calls);
+    expect(same.reads).toEqual(firstRead.reads);
+    expect(same.reads).toContain(shard);
+    expect(same.blog).toEqual(firstRead.blog);
+    const changed = await research("demo", { ...pages, [shard]: sitemap([b]) });
+    expect(changed.reads).toContain(b);
+    expect(changed.reads).not.toContain(a);
+    const unreadable = await research("demo", { ...pages, [shard]: "<urlset>" });
+    expect(unreadable.blog.status).toBe("partial");
+    expect(unreadable.reads).not.toContain(b);
+  } finally {
+    spy.mockRestore();
+  }
+});
 
 it("reads older Changelog pages and Blog articles listed outside RSS, preserving source dates and coverage", async () => {
   const { reads, blog, changes } = await research("storage");
@@ -125,6 +180,11 @@ it("reports the primary scan budget separately from archive reads and retains it
   const continuation = { ...pages, [rss]: feed(501), [shard]: sitemap(olderUrls), [last]: metadata(last, "Independent announcement", "") };
   const second = await research("independent announcement", continuation, { archive: true, archivePage: 2 });
   expect(second.blog).toMatchObject({ examined: 1, primary_examined: 500, primary_scan_limited: true, scan_limited: true, matched: 1, items: [{ url: last }] });
+  const next = await research("independent announcement", {
+    ...continuation, [rss]: base[rss]!.replace("</item>", "<pubDate>2026-12-13</pubDate></item>"),
+  }, { archive: true, archivePage: 2 });
+  expect(next.blog).toMatchObject({ examined: 1, matched: 1, items: [{ url: last }],
+    date_range: { dated: 2, newest_day: "2026-12-13", oldest_day: "2026-10-03" } });
 });
 
 it("uses real calendar dates for sitemap lastmod and article publication, including leap days across a timezone boundary", async () => {

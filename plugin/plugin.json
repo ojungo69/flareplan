@@ -1,7 +1,7 @@
 {
   "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
   "name": "flareplan",
-  "version": "0.5.0",
+  "version": "0.10.1",
   "description": "Choose Cloudflare services and combinations for a project, plan and recent releases.",
   "author": { "name": "The FlarePlan authors" },
   "homepage": "https://github.com/ojungo69/flareplan#readme",
@@ -11,6 +11,8 @@
     "com.openai": {
       "interface": {
         "displayName": "FlarePlan",
+        "logo": "./assets/logo.png",
+        "composerIcon": "./assets/logo.png",
         "shortDescription": "Compare Cloudflare services and check their sources",
         "category": "Developer Tools",
         "defaultPrompt": [

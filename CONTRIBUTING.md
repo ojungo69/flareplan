@@ -37,14 +37,18 @@ Also, depending on what you changed:
 | You changed | Run | It must show |
 |---|---|---|
 | `src/collect/code/` or `src/rules/` | `./scripts/clean-corpus.sh` | fail 0 and critical 0 on the 12 official templates; explain any change in the unknown count in `docs/eval/clean-corpus.md` |
-| `src/rules/`, `src/core/`, `src/protocol/`, `src/collect/`, `src/changes/`, `src/discover/` or `src/cost/` | `pnpm mutation` | every mutant killed; it rewrites `docs/eval/mutation.md`, so commit that file too |
-| `package.json`, `plugin/`, `catalog/` or the build | `pnpm test:pack` | `pack-smoke: ok` (it packs, installs the tarball and runs it) |
-| the same, when Bun is installed (CI always runs it) | `sh scripts/bun-smoke.sh` | `bun-smoke: ok` (it installs the tarball with Bun and runs it on Bun) |
+| `src/rules/`, `src/core/`, `src/protocol/`, `src/collect/`, `src/changes/`, `src/discover/`, `src/cost/`, `src/mcp/` or `src/commands/products.ts` | `pnpm mutation` | every mutant killed; it rewrites `docs/eval/mutation.md`, so commit that file too |
+| `package.json`, `plugin/`, `catalog/` or the build | `pnpm test:pack` | `pack-smoke: ok` for the standalone MCP server and the compiled local tools |
 
-CI runs them on every pull request: typecheck, the tests, the dev cases, the build and the package test on Node 22, 24
-and 26, the corpus and the mutation list on Node 26, and the package test on Bun (a pinned version, and the newest
-one in the weekly run). When a number in `docs/eval/` changes, update both READMEs
-where they quote it.
+The distribution test builds the public server with its catalog and license notices, then starts
+it outside the repository. It checks the three public tools and their behavior when sources are
+unavailable. It also rebuilds the local tools, installs the locked production dependencies offline
+in a temporary copy without TypeScript sources, and checks the CLI, manual and prepared MCP,
+project scan and optional hooks. Run the frozen install first to populate the dependency store.
+
+CI runs typecheck, the tests, the dev cases, the build and the distribution check on Node 22, 24
+and 26. It runs the corpus and the mutation list on Node 26. Update both READMEs if numbers they
+quote from `docs/eval/` change.
 
 ## Writing a change
 
@@ -92,7 +96,7 @@ requests and expected IDs unchanged when measuring the effect of a ranking chang
 
 ### Refresh the packaged product listings
 
-Online clients read the three official indexes on each request. The package also ships a dated copy for offline use.
+Online clients read the three official indexes on each request. The server and CLI include a dated copy for offline use.
 Save the Markdown responses from the Docs Directory and the global product index in
 `fixtures/docs/product-index/directory.md` and `fixtures/docs/product-index/llms.txt`, keeping their attribution in
 NOTICE. For the commercial portfolio, process the captured Markdown with
@@ -140,38 +144,33 @@ comment, issue or pull request.
 
 ## Releasing (maintainers)
 
-1. On a branch, update the CLI version in `src/core/output.ts`, the npm manifest and each native plugin manifest
-   listed in `test/version.test.ts`. The test compares every distribution with the CLI. Both READMEs show a real envelope with the version in it: `test/readme-example.test.ts` fails until the new
-   output is copied into them. In `CHANGELOG.md`, turn `Unreleased` into that version with today's date, and update
-   the links at its end: `[Unreleased]` compares `v<version>...HEAD`, and a new `[<version>]` line compares
-   `v<previous version>...v<version>`. Open a pull request and merge it once it meets the merge criteria.
-2. Wait until CI is green on the merged commit on `main`, then tag it and push the tag: `git tag v<version> <commit>`,
-   then `git push origin v<version>`. The Release workflow (`.github/workflows/release.yml`) checks that the tag
-   names the version in `package.json`, sits on `main` and has a successful CI run, tests and packs the package, and
-   stages it on npm. A staged version is not public yet.
-3. Verify the tag against the reviewed commit, the release run and the contents of its `package` artifact.
-   Create a GitHub release from the corresponding section of `CHANGELOG.md`. Include the tagged checkout
-   instructions and a SHA-256 checksum when attaching the tested tarball. Users can install from GitHub
-   immediately. The npm registry is a separate distribution channel.
+FlarePlan ships through GitHub. The repository stays public. The `private` field in `package.json`
+prevents the development manifest from being published as a package.
 
-### Optional npm publication
-
-1. A maintainer can approve the package with 2FA from a terminal whose npm has `npm stage` (npm 11.21 or later, bundled with Node 24.24 and
-   26.15; Node 22's bundled npm has none): `npm stage list flareplan` shows the staged version and its ID. Check that
-   it is the version you tagged and the only staged entry for it; if there is another one, or you did not push that
-   tag, reject the extra one (`npm stage reject <stage-id>`) and find out where it came from before approving
-   anything. Then run `npm stage approve <stage-id>`: npm prints a URL and waits until you approve in the browser.
-   (npm asks for 2FA only in a terminal: an agent runs the command in a pseudo-terminal and gives the owner the URL.
-   On macOS: `script -q /dev/null npm stage approve <stage-id> --auth-type=web --browser=false`; with util-linux's
-   `script`: `script -q -e -c 'npm stage approve <stage-id> --auth-type=web --browser=false' /dev/null`.)
-2. Check the registry with `npm view flareplan@<version> version` and verify the published tarball against the staged artifact.
-
-The Release workflow can stage only once npm trusts that workflow file. The owner sets this up once, with 2FA,
-before the first staged release:
-`npm trust github flareplan --file release.yml --repo ojungo69/flareplan --allow-stage-publish`. It allows staging
-and nothing else. Publishing to the registry still requires a maintainer's approval. Without it, or if the workflow fails,
-first run `npm stage list flareplan`. A failed run may still have staged the version. If it did, approve that
-stage as described above. Use the manual fallback only if the listing succeeds and is empty.
-From a clean working tree at the tagged commit on `main`, run `pnpm test:pack`. If it
-passes, get the owner's explicit approval to run `npm publish` for that package and version before running it.
-Right after `npm login`, npm may publish without asking for 2FA, as it did for FlarePlan 0.2.0.
+1. Update the version in `src/core/output.ts`, `package.json` and the native manifests listed in
+   `test/version.test.ts`. In `.omp-plugin/marketplace.json`, change both the plugin version and
+   the source tag. Keep the source path at `plugin`. Update both READMEs, the plugin and client guides, the dated changelog
+   section and its comparison links. Keep the real output in both READMEs in sync with
+   `test/readme-example.test.ts`.
+2. After a frozen install, run `node scripts/build-plugin.mjs /path/to/new-file.mjs` with a fresh
+   filename. Record the printed SHA-256 and version on the first line of `plugin/release.txt`.
+   Keep the previous release pin unchanged during ordinary development. When changing the private
+   Node.js runtime, verify the upstream `SHASUMS256.txt` signature with an
+   [active release key](https://github.com/nodejs/release-keys), check each archive, and record its
+   digest and the extracted executable's digest. Test each target on a minimal system.
+3. Run `pnpm test:pack --release /path/to/new-directory`. This passes `--check plugin/release.txt`
+   to the builder and tests the resulting server. A mismatched pin or an existing destination
+   must stop the export. Review the two files in the new directory. Open the pull request, run all
+   required checks and meet the merge criteria before merging.
+4. Once push CI passes on the merged commit on `main`, tag that commit with
+   `git tag v<version> <commit>` and push only the tag using `git push origin v<version>`.
+   The read-only Release workflow verifies the tag name, ancestry and successful main push run.
+   Download its `plugin-server` artifact. It contains only `flareplan-<version>.mjs` and
+   `SHA256SUMS`.
+5. Check the digests in that directory with `shasum -a 256 -c SHA256SUMS` or `sha256sum -c SHA256SUMS`.
+   Match the server to the tagged pin and an independent build from a clean checkout of the tag.
+   Create a GitHub release from the matching changelog section and attach those two files unchanged.
+   Verify the [public download](docs/mcp-clients.md#standalone-mcp-server) and install the tagged
+   plugins in fresh profiles without any user-managed JavaScript runtime on PATH. Exercise the
+   public tools and confirm a project request is denied. In the [OMP CLI](docs/mcp-clients.md#oh-my-pi-omp),
+   check both the tagged install and a prepared local copy. The latter must keep its local server path.

@@ -20,6 +20,104 @@ const pages = {
   [WRANGLER]: "## 4.5.6\n\nUpdate internal dependencies.",
 };
 
+const orbit = product("orbit", "Orbit Vault");
+const twin: IndexedProduct = { ...orbit, kind: "commercial", slug: "product:orbit", url: "https://www.cloudflare.com/products/orbit/" };
+
+it.each([["D1.3", false], ["D1", false], ['<a href="https://developers.cloudflare.com/d1/">D1</a>', true]] as const)(
+  "resolves the actual anchor, not another occurrence of the label %#", async (reference, linked) => {
+    const d1 = product("d1", "D1");
+    const body = '<p><a href="' + d1.url + '">D1</a> is a database.</p>' + "Background. ".repeat(40) +
+      "<p>The new model " + reference + " can archive waveforms.</p>";
+    const result = await recentOptions(fixtureFetcher({ ...pages, [BLOG]: feed(item("model", "A new model", body)) }),
+      [d1], "archive waveforms", options);
+    expect(result.leads[0]?.product_links).toMatchObject([{ product: "d1", in_passage: linked }]);
+    if (reference === "D1.3") expect(result.leads[0]?.product_ids).toEqual([]);
+  });
+
+it("uses official Changelog product tags to distinguish duplicate names and preserve visible review topics", async () => {
+  const entry = post(3, "New lunar telemetry prices and request limits") +
+    "[Orbit Vault](" + orbit.url + ") [Other Store](https://developers.cloudflare.com/other/)\n\n" +
+    "The public beta now includes a new integration.\n";
+  const result = await recentOptions(fixtureFetcher({ ...pages, [CHANGELOG]: entry + metadata(CHANGELOG) }),
+    [twin, orbit, product("other", "Other Store")], "lunar telemetry", options);
+  const lead = result.leads[0]!;
+  expect(lead).toMatchObject({
+    product_ids: ["orbit", "other"], product_links: [
+      { product: "orbit", kind: "changelog_tag", url_ref: "recent.changelog[0].links[0].url" },
+      { product: "other", kind: "changelog_tag" },
+    ],
+    review_topics: expect.arrayContaining(["pricing", "limits", "availability", "integration"]),
+  });
+  expect(result.untrusted).toContainEqual({ source: "recent.changelog[0].links[0].url", text: orbit.url, provenance: "documented" });
+  expect(JSON.stringify(lead)).not.toContain(orbit.url);
+});
+
+it("prioritizes the anchored passage before limiting other related reading", async () => {
+  const others = ["Lunar One", "Galaxy Relay", "Launch Control", "Metal Storage"].map((name, i) => product("other-" + i, name));
+  const body = others.map(p => '<a href="' + p.url + '">' + p.name + "</a>").join(" ") + " Background.".repeat(55) +
+    '<p><a href="' + orbit.url + '">Orbit Vault</a> can archive waveforms.</p>' + "Background. ".repeat(50) +
+    '<p><a href="' + orbit.url + '">Cloudflare Orbit Vault</a></p>';
+  const result = await recentOptions(fixtureFetcher({ ...pages, [BLOG]: feed(item("launch", "A launch", body)) }),
+    [orbit, twin, ...others], "archive waveforms", options);
+  expect(result.leads[0]?.product_links[0]).toMatchObject({ product: "orbit", in_passage: true });
+  expect(result.leads[0]?.product_links).toHaveLength(4);
+});
+
+it.each([
+  "[Orbit Vault](https://developers.cloudflare.com/orbit/?ref=x)",
+  "[Orbit Vault](https://developers.cloudflare.com/orbit/guide/)",
+  "[Different Name](" + orbit.url + ")",
+  "[Orbit Vault](https://elsewhere.invalid/orbit/)",
+  "More information from [Orbit Vault](" + orbit.url + ")",
+  "A paragraph.\n\n[Orbit Vault](" + orbit.url + ")",
+])("does not treat unrelated or malformed links as Changelog tags in %s", async body => {
+  const fetch = fixtureFetcher({ ...pages, [CHANGELOG]: post(1, "New lunar telemetry") + body + metadata(CHANGELOG) });
+  const result = await recentOptions(fetch, [orbit, twin], "lunar telemetry", options);
+  expect(result.leads[0]).toMatchObject({ product_ids: [], product_links: [] });
+});
+
+it("retains a visible Blog product reference without asserting that it provides the announced feature", async () => {
+  const link = '<a href="' + orbit.url + '">Cloudflare Orbit Vault</a>';
+  const body = "<p>We also use " + link + ".</p>" + "<p>Background.</p>".repeat(40) +
+    "<p>New lunar telemetry with pricing details.</p>";
+  const fetch = fixtureFetcher({ ...pages, [BLOG]: feed(item("both", "Research results", body)) });
+  const result = await recentOptions(fetch, [orbit, twin], "lunar telemetry", options);
+  expect(result.leads).toMatchObject([{
+    source: "blog", product_ids: [], product_links: [{ product: "orbit", kind: "blog_link" }], review_topics: ["pricing"],
+  }]);
+  expect(result.untrusted.some(u => u.text === "Cloudflare Orbit Vault")).toBe(true);
+});
+
+it.each([
+  '<span hidden><a href="' + orbit.url + '">Orbit Vault</a></span>',
+  '<a href="' + orbit.url + '"><code>Orbit Vault</code></a>',
+  '<a href="' + orbit.url + '">Another Product</a>',
+  '<a href="' + orbit.url + '?topic=hidden">Orbit Vault</a>',
+  "Extra. ".repeat(2500) + '<a href="' + orbit.url + '">Orbit Vault</a>',
+])("ignores Blog anchors outside the displayed article or indexed product scope %#", async body => {
+  const fetch = fixtureFetcher({ ...pages, [BLOG]: feed(item("other", "New lunar telemetry", "Orbit Vault. " + body)) });
+  const result = await recentOptions(fetch, [twin, orbit], "lunar telemetry", options);
+  expect(result.leads[0]).toMatchObject({ product_ids: [], product_links: [] });
+});
+
+it("retains direct matches for all four jobs even when the other jobs have more articles", async () => {
+  const roles = ["polarization calibration", "lunar telemetry", "meteor showers", "orbital decay"];
+  const entries = [...roles, ...roles.slice(0, 2)].map((role, i) => post(i, "New support for " + role));
+  const fetch = fixtureFetcher({ ...pages, [CHANGELOG]: entries.join("") + metadata(CHANGELOG) });
+  const result = await recentOptions(fetch, [], "Satellite data", { ...options, roles });
+  expect(result.sources[0]).toMatchObject({ matched: 6, shown: 4 });
+  expect(result.leads.flatMap(l => l.direct_role_indexes).sort()).toEqual([0, 1, 2, 3]);
+});
+
+it("does not spend a role's last slot on a broad match to the overall request", async () => {
+  const roles = ["polarization calibration", "lunar telemetry", "meteor showers", "orbital decay"];
+  const query = "solar reflection alignment";
+  const entries = [query, ...roles].map((role, i) => post(i, "New support for " + role));
+  const fetch = fixtureFetcher({ ...pages, [CHANGELOG]: entries.join("") + metadata(CHANGELOG) });
+  const result = await recentOptions(fetch, [], query, { ...options, roles });
+  expect(result.leads.flatMap(l => l.direct_role_indexes).sort()).toEqual([0, 1, 2, 3]);
+});
+
 it("ranks the whole window, keeping alternatives outside the shortlist ahead of familiar ties", async () => {
   const products = [product("known", "Old Vault"), product("popular", "Popular Vault"), product("orbit", "Orbit Vault", "Orbit Locker")];
   const changes = Array.from({ length: 6 }, (_, i) => post(i, (i % 2 ? "Old Vault" : "Popular Vault") + " improves object storage"));
@@ -259,7 +357,7 @@ it("keeps role matches local to visible evidence without joining phrases or citi
   expect(result.sources.find(s => s.source === "blog")?.matched).toBe(1);
 });
 
-it("reserves an archive match for a role even if many familiar product slugs are newer", async () => {
+it.each([false, true])("reserves an archive match for the query or a role among newer familiar posts (role: %s)", async byRole => {
   const old = site + "z-archive-waveforms/";
   const articles = Array.from({ length: 27 }, (_, i) => site + "common-" + i + "/");
   const sitemap = site + "sitemap-posts.xml";
@@ -271,13 +369,123 @@ it("reserves an archive match for a role even if many familiar product slugs are
     ...Object.fromEntries(articles.map(url => [url, "# New release\n\nOther projects." + metadata(url)])),
     [old]: "# New release\n\nArchive waveforms automatically." + metadata(old),
   });
-  const result = await recentOptions(fetch, [], "Which options?", {
-    ...options, archive: true, topics: ["common"], roles: ["archive waveforms"],
+  const result = await recentOptions(fetch, [], byRole ? "Which options?" : "archive waveforms", {
+    ...options, archive: true, topics: ["common"], roles: byRole ? ["archive waveforms"] : [],
   });
   expect(result.sources.find(s => s.source === "blog")?.archive).toMatchObject({
     articles_requested: 24, articles_read: 24, articles_unread: 4, next_page: 2,
   });
-  expect(result.leads).toMatchObject([{ source: "blog", role_indexes: [0], product_ids: [] }]);
+  expect(result.leads).toMatchObject([{ source: "blog", role_indexes: byRole ? [0] : [], product_ids: [] }]);
+});
+
+it.each([
+  ["D1", "D1の新機能は？"], ["D1", "What is new in D1?"], ["KV", "KV updates"], ["R2", "R2"],
+  ["K2", "K2の最新情報"], ["WAF", "Latest WAF changes"], ["D1", "What changed in D1?"],
+  ["D1", "D1に新しい機能はある？"],
+])("finds releases for the named product %s in %s without inferring a capability", async (name, query) => {
+  const p = product(name.toLowerCase(), name);
+  const fetch = fixtureFetcher({
+    ...pages,
+    [BLOG]: feed(item("new", name + " now supports a new feature"), item("model", name + ".3 is available"),
+      item("compound", name + "-dev is available"), item("lookup", "STORE_" + name + " now supports an update"),
+      item("unrelated", "My" + name + " now supports an update"), item("story", "Growth", "We also use " + name + ".")),
+    [CHANGELOG]: post(1, name + " adds a capability") + "[" + name + "](" + p.url + ")\n\nDetails." + metadata(CHANGELOG),
+  });
+  const result = await recentOptions(fetch, [p], query, options);
+  expect(result.leads).toMatchObject(["changelog", "blog"].map(source => ({
+    source, matched_in: "title", product_ids: [p.slug], relevance: "product", direct_match: false,
+  })));
+  expect(result.sources.find(s => s.source === "blog")?.matched).toBe(1);
+});
+
+it.each(["D1.3", "MyD1", "new D1-beta", "without D1", "no D1 updates", "D1以外の新機能", "D1は不要", "AI", "API"])(
+  "does not expand an excluded or unrelated identifier into a release search for %s", async query => {
+    const fetch = fixtureFetcher({ ...pages, [BLOG]: feed(item("change", "D1 adds a capability"), item("ai", "AI adds a model"),
+      item("api", "API adds a capability")) });
+    const result = await recentOptions(fetch, [product("d1", "D1"), product("ai", "AI"), product("api", "API")], query, options);
+    expect(result.leads).toEqual([]);
+  });
+
+it.each(["R2 updates without D1 and KV", "D1以外でR2の新機能は？", "R2 changes, no account access",
+  "D1 and KV are not needed. R2 updates", "D1 and KV are not needed; R2 updates",
+  "D1, KV, and WAF are prohibited. R2 news", "Neither D1 nor KV. What is new in R2?",
+  "R2 changes, D1 & KV are not allowed", "Updates to R2. D1, KV and WAF are not required",
+  "R2 release, skip D1", "D1は使用しません。R2の最新情報は？", "D1もKVも使わない。R2の更新は？",
+  "R2 updates except for D1 and KV", "R2の最新情報を。D1とKVは除く", "D1とKVを除きR2の更新を調べて", "R2の最新情報。D1とKVは対象外"])(
+  "keeps an explicit update request when a different subject is excluded in %s", async query => {
+    const products = ["D1", "KV", "WAF", "R2"].map(name => product(name.toLowerCase(), name));
+    const blog = feed(...products.map(p => item(p.slug, p.name + " adds a feature")));
+    const result = await recentOptions(fixtureFetcher({ ...pages, [BLOG]: blog }), products, query, options);
+    expect(result.leads).toMatchObject([{ product_ids: ["r2"], direct_match: false }]);
+  });
+
+it("keeps an explicitly requested list when the next product is excluded separately", async () => {
+  const products = ["D1", "KV", "R2"].map(name => product(name.toLowerCase(), name));
+  const blog = feed(...products.map(p => item(p.slug, p.name + " adds a feature")));
+  const result = await recentOptions(fixtureFetcher({ ...pages, [BLOG]: blog }), products,
+    "D1 and KV updates. R2 is not required.", options);
+  expect(result.leads.flatMap(lead => lead.product_ids).sort()).toEqual(["d1", "kv"]);
+});
+
+it("keeps an ambiguous short name as a lead without resolving it to the documentation or sales listing", async () => {
+  const d1 = product("d1", "D1");
+  const fetch = fixtureFetcher({ ...pages, [BLOG]: feed(item("new", "D1 adds a feature")) });
+  const result = await recentOptions(fetch, [d1, { ...twin, name: "D1", slug: "product:d1" }], "D1の更新", options);
+  expect(result.leads).toMatchObject([{ product_ids: [], direct_match: false }]);
+});
+
+const other = product("other", "Another Vault");
+const anchor = (p: IndexedProduct) => '<a href="' + p.url + '">' + p.name + "</a>";
+const linkedJob = anchor(orbit) + " can archive waveforms.";
+it.each([
+  ["Another Vault launches today", linkedJob],
+  ["New launch", "Another Vault and " + linkedJob],
+  ["New launch", "Another Vault can archive waveforms. To manage access, use " + anchor(orbit) + "."],
+  ["New launch", "The system can archive waveforms. Use " + anchor(orbit) + " for access."],
+  ["New launch", "We can archive waveforms and grant access with " + anchor(orbit) + "."],
+  ["New launch", anchor(orbit) + " manages access and a different system can archive waveforms."],
+  ["New launch", "<p>See " + anchor(orbit) + " for access.</p><p>Archive waveforms.</p>"],
+  ["New launch", "<p>Use " + anchor(orbit) + " for access</p><p>Archive waveforms</p>"],
+  ["New launch", "<p>Archive waveforms</p><p>Use " + anchor(orbit) + " for access</p>"],
+  ["New launch", anchor(other) + " and " + linkedJob],
+  ["New launch", anchor(orbit) + " Background.".repeat(35) + " Archive waveforms."],
+  ["New launch", linkedJob.replace(orbit.name, "Something else")],
+  ["New launch", anchor(orbit) + " can normalize polarization."],
+  ["New launch", anchor(orbit) + " can normalize polarization.", "archive waveforms and normalize polarization"],
+] as const)(
+  "keeps the matching summary when the body cannot identify one provider for that job (%#)", async (title, body, query: string = "archive waveforms") => {
+    const entry = item("story", title, body).replace("<content:", "<description>A way to archive waveforms.</description><content:");
+    const fetch = fixtureFetcher({ ...pages, [BLOG]: feed(entry) });
+    const otherTwin = { ...twin, name: other.name, slug: "product:other", url: "https://www.cloudflare.com/products/other/" };
+    const result = await recentOptions(fetch, [orbit, other, otherTwin], query, { ...options, roles: ["normalize polarization"] });
+    expect(result.leads).toMatchObject([{ matched_in: "excerpt", direct_role_indexes: [] }]);
+    expect(result.leads[0]!.product_links.some(l => l.in_passage)).toBe(false);
+  });
+
+it.each([linkedJob, "We can archive waveforms with " + anchor(orbit) + ".", "Use " + anchor(orbit) + " to archive waveforms.",
+  anchor(orbit) + " now lets you archive waveforms.", anchor(orbit) + " can now archive waveforms."])(
+  "allows the anchor itself to disambiguate identical documentation and sales names in one sentence (%#)", async body => {
+    const entry = item("story", "New service", body).replace("<content:", "<description>A way to archive waveforms.</description><content:");
+    const fetch = fixtureFetcher({ ...pages, [BLOG]: feed(entry) });
+    const result = await recentOptions(fetch, [orbit, twin], "archive waveforms", options);
+    expect(result.leads).toMatchObject([{ matched_in: "body", product_links: [{ product: "orbit", in_passage: true }] }]);
+  });
+
+it("does not hide a second role from the summary to show one product link", async () => {
+  const entry = item("news", "New service", linkedJob)
+    .replace("<content:", "<description>Archive waveforms and normalize polarization.</description><content:");
+  const fetch = fixtureFetcher({ ...pages, [BLOG]: feed(entry) });
+  const result = await recentOptions(fetch, [orbit], "archive waveforms", { ...options, roles: ["normalize polarization"] });
+  expect(result.leads).toMatchObject([{ matched_in: "excerpt", direct_role_indexes: [0] }]);
+});
+
+it("preserves translated roles even when a direct match has a link in the body", async () => {
+  const summary = "We can archive waveforms, take screenshots and run sandboxed code with object storage.";
+  const entry = item("news", "New service", "Use " + anchor(orbit) + " to archive waveforms.")
+    .replace("<content:", "<description>" + summary + "</description><content:");
+  const result = await recentOptions(fixtureFetcher({ ...pages, [BLOG]: feed(entry) }), [orbit], "archive waveforms",
+    { ...options, roles: ["スクリーンショット"] });
+  expect(result.leads).toMatchObject([{ matched_in: "excerpt", role_indexes: [0], direct_role_indexes: [] }]);
 });
 
 it("does not turn an inflected common word into a product name", async () => {
@@ -354,4 +562,114 @@ it.each(["lunar-telemetry", "lunar telemetry"])("matches spaces and hyphens in o
   const result = await recentOptions(fixtureFetcher({ ...pages, [BLOG]: blog }), [], "Two jobs", { ...options, roles: [role] });
   expect(result.leads).toMatchObject([{ role_indexes: [0] }, { role_indexes: [0] }]);
   expect(result.sources.find(s => s.source === "blog")?.matched).toBe(2);
+});
+
+it("preserves two jobs with direct evidence when a related phrase in a newer article competes", async () => {
+  const blog = feed(
+    item("incidental", "New results on inference performance", "We benchmarked the engine in an isolated environment."),
+    item("git", "Storing history", "Several commits travel in a packfile."),
+    item("shell", "Sandbox now available", "Each session runs its own isolated shell.").replace(date, "2026-04-13T00:00:00Z"),
+  );
+  const result = await recentOptions(fixtureFetcher({ ...pages, [BLOG]: blog }), [product("sandbox", "Sandbox")],
+    "開発環境の選択", { ...options, topics: ["sandbox"], current: ["sandbox"], roles: ["isolated shell execution", "packfiles"] });
+  const articles = result.leads.map(l => result.untrusted.find(u => u.source === l.url_ref)?.text);
+  expect(articles.toSorted()).toEqual([site + "git/", site + "shell/"]);
+  expect(result.sources.find(s => s.source === "blog")).toMatchObject({ matched: 3, shown: 2 });
+  expect(result.leads.map(l => l.direct_role_indexes).flat().toSorted()).toEqual([0, 1]);
+});
+
+it("quotes the directly requested job in the body even if the headline contains a broader term", async () => {
+  const blog = feed(item("terminal", "Work in an isolated environment", "Background. ".repeat(70) + "The isolated-shell interface is new."));
+  const result = await recentOptions(fixtureFetcher({ ...pages, [BLOG]: blog }), [], "A project", { ...options, roles: ["isolated shell execution"] });
+  expect(result.leads).toMatchObject([{ source: "blog", matched_in: "body", direct_role_indexes: [0], role_indexes: [0] }]);
+  expect(result.untrusted.find(t => t.source === result.leads[0]?.excerpt_ref)?.text).toContain("isolated-shell interface");
+});
+
+it("retains a related lead without labelling it as a direct role match", async () => {
+  const blog = feed(item("new", "Introducing a new runtime", "Run untrusted code in an isolated environment."));
+  const result = await recentOptions(fixtureFetcher({ ...pages, [BLOG]: blog }), [], "A project", { ...options, roles: ["isolated shell execution"] });
+  expect(result.leads).toMatchObject([{ source: "blog", role_indexes: [0], direct_role_indexes: [], product_ids: [] }]);
+});
+
+it("retains direct evidence for two jobs even without matching product IDs", async () => {
+  const blog = feed(
+    item("another", "New feature", "Work in an isolated environment."),
+    item("unlisted", "Introducing Blue Sky", "Enable isolated-shell execution on demand."),
+    item("history", "New feature", "Store each packfile in a private archive."),
+  );
+  const result = await recentOptions(fixtureFetcher({ ...pages, [BLOG]: blog }), [], "Check options", {
+    ...options, roles: ["packfiles", "isolated shell execution"],
+  });
+  expect(result.leads).toHaveLength(2);
+  expect(result.leads.map(l => l.direct_role_indexes).flat().toSorted()).toEqual([0, 1]);
+  expect(result.leads.every(l => l.product_ids.length === 0)).toBe(true);
+});
+
+it("retains indirect Japanese discovery and labels only visible words as direct", async () => {
+  const blog = feed(item("reader", "A new runtime", "Execute untrusted code in an isolated environment."));
+  const result = await recentOptions(fixtureFetcher({ ...pages, [BLOG]: blog }), [], "候補を探す", {
+    ...options, roles: ["信頼できないコード", "isolated environment"],
+  });
+  expect(result.leads).toMatchObject([{ role_indexes: [0, 1], direct_role_indexes: [1] }]);
+});
+
+it("keeps a single translated word indirect even if it is the only English lookup term", async () => {
+  const blog = feed(item("images", "New image support"));
+  const result = await recentOptions(fixtureFetcher({ ...pages, [BLOG]: blog }), [], "調べたい", { ...options, roles: ["画像"] });
+  expect(result.leads).toMatchObject([{ role_indexes: [0], direct_role_indexes: [] }]);
+});
+
+it.each([
+  ["isolated code execution", "isolated-code execution"],
+  ["Git repositories", "Git repositories"],
+  ["search for agents", "search-for-agents"],
+  ["search-for-agents", "Search for Agents"],
+  ["isolated-code-execution", "isolated code execution"],
+])("recognizes a requested technical phrase even if common words or plurals break the token pairs (%s)", async (role, wording) => {
+  const blog = feed(item("job", "New approach", "Now available for " + wording + "."));
+  const result = await recentOptions(fixtureFetcher({ ...pages, [BLOG]: blog }), [], "A project", { ...options, roles: [role] });
+  expect(result.leads).toMatchObject([{ source: "blog", matched_in: "body", direct_role_indexes: [0] }]);
+});
+
+it("prefers the requested technical phrase to a longer related expression in the same story", async () => {
+  const blog = feed(item("jobs", "Use an isolated environment", "Background. ".repeat(55) + "New isolated code execution."));
+  const result = await recentOptions(fixtureFetcher({ ...pages, [BLOG]: blog }), [], "Explore options", {
+    ...options, roles: ["isolated code execution"],
+  });
+  expect(result.leads).toMatchObject([{ source: "blog", matched_in: "body", direct_role_indexes: [0] }]);
+  expect(result.untrusted.find(t => t.source === result.leads[0]?.excerpt_ref)?.text).toContain("New isolated code execution");
+});
+
+it("covers both release example roles before using the spare slot for a related article", async () => {
+  const blog = feed(
+    item("benchmark", "New study", "We run an isolated environment."),
+    item("runtime", "Smaller team", "Use isolated code execution for the task."),
+    item("history", "Launching today", "Keep Git repositories for each customer."),
+  );
+  const result = await recentOptions(fixtureFetcher({ ...pages, [BLOG]: blog }), [], "Two jobs", {
+    ...options, roles: ["isolated code execution", "Git repositories"],
+  });
+  const rows = result.leads.map(l => [result.untrusted.find(u => u.source === l.url_ref)?.text, l.direct_role_indexes]);
+  expect(rows).toHaveLength(2);
+  expect(rows).toContainEqual([site + "history/", [1]]);
+  expect(rows).toContainEqual([site + "runtime/", [0]]);
+});
+
+it.each([
+  ["long-term memory", "Agent memory across conversations is now available."],
+  ["multi-step", "Workflows can resume after an approval."],
+  ["user-supplied code", "Run untrusted code in a new environment."],
+])("keeps related leads triggered by the original hyphenated keyword %s", async (role, body) => {
+  const blog = feed(item("topic", "New capability", body));
+  const result = await recentOptions(fixtureFetcher({ ...pages, [BLOG]: blog }), [], "Look for options", { ...options, roles: [role] });
+  expect(result.leads).toMatchObject([{ source: "blog", matched_in: "body", role_indexes: [0], direct_role_indexes: [] }]);
+});
+
+it("handles original and spaced vocabulary in the same role without mixing their evidence", async () => {
+  const blog = feed(
+    item("related", "New capability", "Agent memory across conversations is now available."),
+    item("direct", "New capability", "Long term memory can be configured."),
+  );
+  const result = await recentOptions(fixtureFetcher({ ...pages, [BLOG]: blog }), [], "Find options", { ...options, roles: ["long-term memory"] });
+  expect(result.leads.map(l => l.direct_role_indexes)).toEqual([[0], []]);
 });

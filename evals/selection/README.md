@@ -9,11 +9,13 @@ pnpm eval:discovery
 pnpm eval:discovery --roles
 pnpm eval:discovery --transfer
 pnpm eval:discovery --transfer --roles
+pnpm eval:familiarity
 ```
 
 These commands run without network access or Cloudflare credentials. The first checks the saved answer spans
-and recomputes points. The other four run the current CLI on public synthetic requests against the packaged
-snapshot. See the [results and limits](../../docs/eval/service-selection.md).
+and recomputes points. The next four run the current CLI on public synthetic requests against the packaged
+snapshot. The last adds background about unrelated products to the same requests. See the
+[results and limits](../../docs/eval/service-selection.md).
 
 ## Paired agent pilot
 
@@ -66,3 +68,37 @@ The original file digests were
 `e078d14e94b0a91e55c2e4636914879edd734cf5122e530b5a0b945cb5f53bdb`.
 See [initial-discovery.json](initial-discovery.json) for the archived first run. The earlier outputs remain
 historical. The rerun uses the current implementation and may change when coverage changes.
+
+## Familiarity check
+
+`pnpm eval:familiarity` runs the 32 public requests with and without the fixed role phrases.
+It runs each input unmodified, with a preface, with a postscript and with extra current products.
+The [driver](familiarity.ts) draws those products from Workers, Workers KV, D1 and R2. It removes the
+existing and target IDs from this pool. That choice uses the answers to prevent a distractor from
+naming a target. Only the resulting request, current products, optional roles and plan fields are given
+to the tool. The wording says that another project has extensive examples and documentation.
+
+The `leading` count checks the first design only. `lost_listing`, `lost_design` and `lost_leading`
+identify cases that scored a hit on the unmodified input and missed after the change. Input errors count
+as misses and cause a nonzero exit. Treat these as regression checks on known questions. They cannot
+measure how often a live model would adopt a less familiar product.
+
+`additions_outside_targets` records the case and each first-design product ID outside the union of
+the declared stack and the accepted product IDs. It includes cases with a missing target. The check
+runs after selection. It flags items for inspection, including prerequisites and differences in ID
+granularity. A missing design has no additions and still misses the coverage check.
+
+## Workload cases
+
+`pnpm exec vitest run test/discover/workload-evidence.test.ts` exercises the offline recommendation
+path and synthetic source failures. Each [row](workload-cases.json) lists an ID, a request, short roles,
+the required products, products to avoid and an optional zone plan. Each request runs twice using
+Workers Paid, once with roles and once without. A hit requires all target IDs in the first option.
+The test checks explicitly excluded products separately. It also checks that every supplied role in
+these examples maps to a job. Every option still leaves fit unassessed.
+
+## Complete response replay
+
+`node evals/selection/replay.ts` checks all 296 offline requests and prints one digest of the exit codes
+and complete JSON responses. Compare it across performance changes using the same catalog, package
+version and inputs. See the [measurements and limitations](../../docs/eval/performance.md).

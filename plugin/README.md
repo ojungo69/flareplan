@@ -1,14 +1,39 @@
 # FlarePlan agent plugin
 
 Ask your coding agent to compare Cloudflare services for a requirement and show its sources. Codex, Claude
-Code, Grok Build and Antigravity load the same `flareplan` skill and start a local MCP server. The plugin
+Code, Grok Build, Antigravity and Oh My Pi (OMP) load the same `flareplan` skill and start a local MCP server. The plugin
 enables public research by default. It can read a single project when explicitly prepared with
 `--advice-repo`. Neither mode can call an account API or run the project's code.
-[Installation for each client](https://github.com/ojungo69/flareplan/blob/main/docs/mcp-clients.md)
+[Installation for each client](https://github.com/ojungo69/flareplan/blob/v0.10.1/docs/mcp-clients.md)
+
+## Add to your agent
+
+Choose one command for macOS or Linux. The plugin fetches its verified server and private Node.js
+runtime on first use. You need no separate runtime or package manager. Review
+[the source](https://github.com/ojungo69/flareplan/tree/v0.10.1/plugin) before granting trust.
+The Grok command includes that approval.
+
+| Client | Install from GitHub |
+| --- | --- |
+| Codex | `codex plugin marketplace add ojungo69/flareplan@v0.10.1 && codex plugin add flareplan@flareplan` |
+| Claude Code | `claude plugin install flareplan --marketplace 'https://github.com/ojungo69/flareplan.git#v0.10.1'` |
+| Grok Build | `grok plugin install 'ojungo69/flareplan@v0.10.1#plugin' --trust` |
+| Antigravity CLI | `agy plugin install https://github.com/ojungo69/flareplan/tree/v0.10.1/plugin` |
+| Oh My Pi | `omp plugin marketplace add https://raw.githubusercontent.com/ojungo69/flareplan/v0.10.1/.omp-plugin/marketplace.json && omp plugin install flareplan@flareplan` |
+
+Open a new session and ask FlarePlan to [compare services](#research-a-cloudflare-choice).
+[First launch, cache and upgrades](https://github.com/ojungo69/flareplan/blob/v0.10.1/docs/mcp-clients.md#add-the-plugin)
+
+For other stdio clients, use the [standalone public MCP server](https://github.com/ojungo69/flareplan/blob/v0.10.1/docs/mcp-clients.md#standalone-mcp-server).
+If you have FlarePlan already,
+[switch installations](https://github.com/ojungo69/flareplan/blob/v0.10.1/docs/mcp-clients.md#switch-installations)
+before registering another copy under the same name.
 
 ## Install from a checkout
 
-Use Node.js 22.18 or later. Run these commands at the root of the FlarePlan checkout.
+Use a local copy for read-only project advice, Claude hooks or your own Node.js runtime.
+With Node.js 22.18 or later and pnpm 12.28.0, run these commands at the root of the
+[FlarePlan checkout](https://github.com/ojungo69/flareplan/blob/v0.10.1/docs/mcp-clients.md#install-from-a-source-tag).
 
 ```sh
 pnpm install --frozen-lockfile
@@ -24,10 +49,10 @@ Register the generated copy with one of the following clients. Start a fresh ses
 | Claude Code | `claude plugin marketplace add "$PLUGIN_PACKAGE"` then `claude plugin install flareplan@flareplan` |
 | Grok Build | `grok plugin install "$PLUGIN_PACKAGE/plugin" --trust` |
 | Antigravity | `agy plugin install "$PLUGIN_PACKAGE/plugin"` |
+| Oh My Pi | `omp plugin marketplace add "$PLUGIN_PACKAGE" && omp plugin install flareplan@flareplan` |
 
 The Grok command trusts the chosen directory. Keep the checkout and Node available at the original paths.
-The local copy has machine-specific settings. Keep it private. If you use a Git marketplace directly,
-the client needs to find `flareplan-mcp` on its own search path. The generated copy omits optional hooks.
+The local copy has machine-specific settings. Keep it private. The default copy omits optional hooks.
 
 ## Research a Cloudflare choice
 
@@ -43,7 +68,8 @@ technical phrases in `roles`, such as `["object storage", "image transformation"
 Check the additional service's role, overhead and conditions for
 skipping it. Use `flareplan_products` and `flareplan_compare` to expand the search and verify sources.
 
-For read-only advice, prepare a separate copy. Choose a new directory when repeating this step.
+For read-only advice, prepare a separate copy from the [checkout](#install-from-a-checkout).
+Replace `../my-worker` with your project path. Choose a new destination when repeating this step.
 
 ```sh
 PLUGIN_PACKAGE="$PWD/.local-plugins-advice"
@@ -52,23 +78,30 @@ node plugin/prepare.mjs "$PLUGIN_PACKAGE" --advice-repo ../my-worker
 
 Run the registration command for your client above with the new `PLUGIN_PACKAGE` in the same terminal.
 It reads that project only for `project: true` or a recorded requirement ID. It supports an optional
-[`inputs/profile.yaml`](https://github.com/ojungo69/flareplan/blob/main/docs/mcp-clients.md#read-only-project-advice).
-To use a packaged snapshot offline or
-register a server for a specific project, see the [MCP client guide](https://github.com/ojungo69/flareplan/blob/main/docs/mcp-clients.md).
+[`inputs/profile.yaml`](https://github.com/ojungo69/flareplan/blob/v0.10.1/docs/mcp-clients.md#read-only-project-advice).
+To use a snapshot offline or register a server for a specific project, see the
+[MCP client guide](https://github.com/ojungo69/flareplan/blob/v0.10.1/docs/mcp-clients.md#manual-mcp-registration).
 
 ## Optional Claude Code hooks
 
-In the FlarePlan checkout, run `export FLAREPLAN_PLUGIN_DIR="$PWD/plugin"`. Then move to the trusted Worker
-project in the same terminal and run the following command. Loading the
-plugin directly from a FlarePlan checkout with dependencies installed, or from its installed npm package,
-puts the CLI and hook code beside the plugin. A detached Git marketplace copy supports the skill and MCP
-tools. The hooks in a detached copy exit quietly because their runtime is outside that copy.
+A normal marketplace install does not register project hooks. From the root of a
+[trusted checkout](#install-from-a-checkout) with dependencies installed, generate a new local
+copy. Set the path to a new directory and keep the generated files private.
 
 ```sh
-claude --plugin-dir "$FLAREPLAN_PLUGIN_DIR"
+export PATH="$PWD/plugin/scripts:$PATH"
+PLUGIN_PACKAGE="$PWD/.local-plugins-hooks"
+node plugin/prepare.mjs "$PLUGIN_PACKAGE" --claude-hooks
 ```
 
-Only Claude Code registers the two commands in `hooks/claude.json`.
+Register this copy in Claude Code instead of the default plugin. For a single session, move to
+your project in the same terminal and run `claude --plugin-dir "$PLUGIN_PACKAGE/plugin"`.
+You can combine `--advice-repo /absolute/path/to/project` with `--claude-hooks` in that order.
+
+Only the prepared Claude Code plugin registers the two commands in `hooks/claude.json`.
+On native Windows, that copy starts the selected runtime directly and loads a fixed hook module
+from the installation used to prepare it. Keep the runtime installed. Launcher generation has been tested on
+macOS. Installation in a native Windows host remains unverified.
 
 - **SessionStart** gives Claude the counts and up to five IDs and template names for open FlarePlan items.
 - **PostToolUse** runs after Edit and Write. If the file is a recorded decision input, it names the decision

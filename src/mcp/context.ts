@@ -1,7 +1,7 @@
 import { realpath, stat } from "node:fs/promises";
 import { resolve } from "node:path";
 import type { CallToolResult } from "@modelcontextprotocol/server";
-import { main } from "../cli.ts";
+import { main } from "../main.ts";
 import { httpFetcher } from "../collect/sources/fetcher.ts";
 import { type Command, type CommandContext, type CommandOutput, runCommand } from "../commands/context.ts";
 import { FlareplanError } from "../core/errors.ts";
@@ -63,7 +63,7 @@ export function failure(command: string, error: FlareplanError): CallToolResult 
 
 /** Calls the same CLI entry with a closed process transport and captures its already-redacted output. */
 export async function invoke(
-  options: McpOptions, command: string, args: string[], local = false,
+  options: McpOptions & { signal?: AbortSignal }, command: string, args: string[], local = false,
   body?: Command,
 ): Promise<CallToolResult> {
   const pinned = options.repo;
@@ -72,7 +72,7 @@ export async function invoke(
   let printed = "";
   const ctx: CommandContext = {
     cwd: pinned?.path ?? process.cwd(), now: new Date().toISOString(), exec: denied,
-    fetcher: options.allowNetwork ? httpFetcher() : denied, stdout: (chunk) => { printed += chunk; },
+    fetcher: options.allowNetwork ? httpFetcher({ signal: options.signal }) : denied, stdout: (chunk) => { printed += chunk; },
   };
   const argv = ["--json", ...args];
   const run = async () => {

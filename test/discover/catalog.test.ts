@@ -27,8 +27,8 @@ describe("catalog", () => {
       [
         "agent-memory", "ai-gateway", "ai-search", "artifacts", "basin-catalog", "basin-pipelines", "basin-sql",
         "browser-run", "cloudflare-one/access-controls/policies", "containers", "d1", "durable-objects", "dynamic-workers",
-        "email-service", "flagship", "hyperdrive", "images", "k2", "kv", "load-balancing", "pages", "queues", "r2", "sandbox", "stream", "turnstile",
-        "vectorize", "waiting-room", "workers", "workers-ai", "workflows",
+        "email-service", "flagship", "hyperdrive", "images", "k2", "kv", "load-balancing", "pages", "queues", "r2", "sandbox", "spectrum", "stream", "tunnel", "turnstile",
+        "vectorize", "waiting-room", "web-search", "workers", "workers-ai", "workflows",
       ],
     );
     const ids = catalog.capabilities.map((c) => c.id);
@@ -72,7 +72,8 @@ describe("catalog", () => {
     for (const id of runtimes) expect(status(id)).toEqual({
       value: "generally-available", fact_ids: ["SF-status-containers-sandboxes"],
     });
-    const known = ["vectorize", "artifacts", "agent-memory", "k2", ...basin, ...runtimes];
+    expect(status("web-search")).toEqual({ value: "beta", fact_ids: ["SF-status-web-search"] });
+    const known = ["vectorize", "artifacts", "agent-memory", "k2", "web-search", ...basin, ...runtimes];
     for (const p of catalog.products.filter(p => !known.includes(p.id))) expect(p.status.value).toBe("unknown");
   });
 

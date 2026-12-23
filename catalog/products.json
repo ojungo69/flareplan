@@ -112,6 +112,12 @@
       },
       {
         "product": "r2",
+        "capability": "signed-object-download",
+        "condition": "A presigned GET URL reads one object on the S3 API domain. It can be reused until expiry and does not work on a custom domain.",
+        "fact_ids": ["SF-r2-presigned-get", "SF-r2-presigned-target", "SF-r2-presigned-reuse", "SF-r2-presigned-domain"]
+      },
+      {
+        "product": "r2",
         "capability": "object-lifecycle",
         "condition": "Set expiration in days for a key prefix. An empty prefix covers the entire bucket. Removal typically occurs within 24 hours of expiration, so exact deletion timing is uncertain.",
         "fact_ids": ["SF-r2-lifecycle-age", "SF-r2-lifecycle-scope", "SF-r2-lifecycle-removal"]
@@ -382,9 +388,15 @@
         "capability": "browser-page-export",
         "condition": "Use a browser session to render the page. Quick Actions cover stateless jobs. Check access and interaction requirements for protected pages.",
         "fact_ids": ["SF-browser-run-page-export"]
+      },
+      {
+        "product": "browser-run",
+        "capability": "browser-automation",
+        "condition": "Check the automation client, session limits, target permissions and browser time. A single page export may only need a Quick Action.",
+        "fact_ids": ["SF-browser-automation"]
       }
     ],
-    "checked_at": "2026-12-12"
+    "checked_at": "2026-12-13"
   },
   {
     "id": "images",
@@ -416,6 +428,12 @@
         "capability": "video-streaming",
         "condition": "Confirm ingest formats, latency requirements, playback access and delivery costs.",
         "fact_ids": ["SF-stream-delivery"]
+      },
+      {
+        "product": "stream",
+        "capability": "video-storage",
+        "condition": "For recorded video, verify prepaid storage capacity separately from delivery charges.",
+        "fact_ids": ["SF-stream-delivery", "SF-plan-stream-storage"]
       }
     ],
     "checked_at": "2026-12-12"
@@ -542,6 +560,63 @@
         "capability": "model-gateway",
         "condition": "Routing and traffic controls apply to requests sent through the gateway. Check model and provider access separately.",
         "fact_ids": ["SF-ai-gateway-routing", "SF-ai-gateway-controls"]
+      },
+      {
+        "product": "ai-gateway",
+        "capability": "web-search-routing",
+        "condition": "For the Web Search API, check the gateway and the billing route for the selected external search provider.",
+        "fact_ids": ["SF-search-through-gateway"]
+      }
+    ],
+    "checked_at": "2026-12-13"
+  },
+  {
+    "id": "web-search",
+    "name": "Web Search API",
+    "docs_url": "https://developers.cloudflare.com/web-search/",
+    "llms_url": "https://developers.cloudflare.com/web-search/llms.txt",
+    "rss_url": null,
+    "status": { "value": "beta", "fact_ids": ["SF-status-web-search"] },
+    "capabilities": [
+      {
+        "product": "web-search",
+        "capability": "public-web-search",
+        "condition": "For results from the public Internet, choose a search provider through AI Gateway. Check provider terms, query privacy and charges. Private collections require their own retrieval design.",
+        "fact_ids": ["SF-public-web-search"]
+      }
+    ],
+    "checked_at": "2026-12-13"
+  },
+  {
+    "id": "spectrum",
+    "name": "Spectrum",
+    "docs_url": "https://developers.cloudflare.com/spectrum/",
+    "llms_url": "https://developers.cloudflare.com/spectrum/llms.txt",
+    "rss_url": null,
+    "status": { "value": "unknown", "fact_ids": [] },
+    "capabilities": [
+      {
+        "product": "spectrum",
+        "capability": "custom-tcp-proxy",
+        "condition": "For a custom TCP application at an IP or DNS origin, check both the Enterprise plan and the separate Spectrum add-on. Worker origins and predefined protocols have different conditions.",
+        "fact_ids": ["SF-spectrum-transport", "SF-spectrum-tcp-protection", "SF-plan-spectrum-plans", "SF-spectrum-ip-origin", "SF-plan-spectrum-custom"]
+      }
+    ],
+    "checked_at": "2026-12-13"
+  },
+  {
+    "id": "tunnel",
+    "name": "Cloudflare Tunnel",
+    "docs_url": "https://developers.cloudflare.com/tunnel/",
+    "llms_url": "https://developers.cloudflare.com/tunnel/llms.txt",
+    "rss_url": null,
+    "status": { "value": "unknown", "fact_ids": [] },
+    "capabilities": [
+      {
+        "product": "tunnel",
+        "capability": "public-http-tunnel",
+        "condition": "For an existing HTTP service, a connector and a published hostname route are required. Confirm the hostname, protocol, audience and connector availability separately.",
+        "fact_ids": ["SF-tunnel-outbound", "SF-tunnel-publish", "SF-tunnel-http"]
       }
     ],
     "checked_at": "2026-12-13"
@@ -593,6 +668,12 @@
         "capability": "preview-deployments",
         "condition": "For Git-connected Pages projects, check which preview branches are enabled. Pull requests from forks do not trigger previews. Cloudflare recommends Workers Builds for new Git-connected web apps.",
         "fact_ids": ["SF-pages-preview-git", "SF-pages-preview-pr", "SF-pages-preview-branch", "SF-pages-preview-forks", "SF-pages-new-projects"]
+      },
+      {
+        "product": "pages",
+        "capability": "static-site-form-handler",
+        "condition": "For an existing Pages site, route submissions to a Pages Function. Check compatibility and any existing backend. Evaluate Workers with static assets for a new full-stack app.",
+        "fact_ids": ["SF-pages-form-handler"]
       }
     ],
     "checked_at": "2026-12-13"

@@ -106,12 +106,17 @@ async function readCapped(res: Response, maxBytes: number): Promise<string> {
  * The real fetcher, for cli.ts. Redirects are followed by hand so each hop is re-checked; `Accept: text/markdown`
  * asks developers.cloudflare.com for Markdown (SF-md-accept-header). Tests pass a scripted fetchImpl, never the network.
  */
-export function httpFetcher(limits = { maxBytes: MAX_BYTES, timeoutMs: TIMEOUT_MS }, fetchImpl: typeof fetch = fetch): Fetcher {
+export function httpFetcher(
+  { maxBytes = MAX_BYTES, timeoutMs = TIMEOUT_MS, signal: cancel }: { maxBytes?: number; timeoutMs?: number; signal?: AbortSignal } = {},
+  fetchImpl: typeof fetch = fetch,
+): Fetcher {
   return async (start) => {
-    const signal = AbortSignal.timeout(limits.timeoutMs);
+    const timeout = AbortSignal.timeout(timeoutMs);
+    const signal = cancel ? AbortSignal.any([cancel, timeout]) : timeout;
     let url = checkUrl(start.href);
     try {
       for (let hop = 0; hop <= MAX_REDIRECTS; hop++) {
+        signal.throwIfAborted();
         const res = await fetchImpl(url, { redirect: "manual", headers: { accept: "text/markdown" }, signal });
         if (res.status >= 300 && res.status < 400) {
           await res.body?.cancel();
@@ -120,13 +125,13 @@ export function httpFetcher(limits = { maxBytes: MAX_BYTES, timeoutMs: TIMEOUT_M
           url = checkUrl(location, url, start);
           continue;
         }
-        const body = await readCapped(res, limits.maxBytes);
+        const body = await readCapped(res, maxBytes);
         return { status: res.status, contentType: res.headers.get("content-type") ?? "", body, finalUrl: url.href };
       }
       throw failed("too_many_redirects");
     } catch (e) {
       if (e instanceof FlareplanError) throw e;
-      throw failed(signal.aborted ? "timeout" : "network");
+      throw failed(timeout.aborted ? "timeout" : "network");
     }
   };
 }

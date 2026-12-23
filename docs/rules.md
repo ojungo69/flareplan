@@ -20,7 +20,7 @@
 | `account.resource-exists` | deterministic | reviewed | 12 | Every resource the config names is in a complete account listing, under 7 days old, of that environment's own account. |
 | `snapshot.coverage` | deterministic | reviewed | 9 | The account snapshot holds a complete listing, under 7 days old, of every kind of resource the config binds; a denied, partial or old listing is unknown with the step that fixes it. |
 | `env.resource-mapping` | deterministic | reviewed | 8 | A KV namespace, D1 database or R2 bucket used by two environments is listed in `shared_resources` in flareplan.yaml; without environments there, the sharing is reported and whether it is intended stays unknown. |
-| `evidence.integrity` | deterministic | reviewed | 19 | Checks that a decision's citations still resolve and that its selected option cites a current product link for each project-specific must capability it claims to support. Unverified evidence is unknown. A missing reference fails except for previously resolved code used only by an option that was not selected. |
+| `evidence.integrity` | deterministic | reviewed | 20 | Checks a decision's citations and the selected option's evidence for project capabilities and required integrations in must requirements. Unverified evidence is unknown. A missing reference fails except for previously resolved code used only by an option that was not selected. |
 | `config.coverage` | deterministic | reviewed | 6 | Reports settings left unread because of a home-directory path, a dynamic expression in a checked section or a binding declaration missing its required literal name. |
 | `kv.atomic-requirement` | heuristic | reviewed | 31 | A requirement that needs a single winner is not implemented as a KV read followed by a write, which Workers KV cannot make atomic. |
 | `queues.batch-redelivery` | heuristic | reviewed | 54 | A queue consumer with side effects acknowledges messages one by one, so one failing message does not redeliver the whole batch. |
@@ -139,9 +139,9 @@ Facts it rests on:
 
 ## `evidence.integrity`
 
-Checks that a decision's citations still resolve and that its selected option cites a current product link for each project-specific must capability it claims to support. Unverified evidence is unknown. A missing reference fails except for previously resolved code used only by an option that was not selected.
+Checks a decision's citations and the selected option's evidence for project capabilities and required integrations in must requirements. Unverified evidence is unknown. A missing reference fails except for previously resolved code used only by an option that was not selected.
 
-- deterministic, reviewed, version 19.
+- deterministic, reviewed, version 20.
 - Products: none (it checks FlarePlan's own records).
 - Reads: decisions, facts, code, account, requirements, catalog.
 
@@ -155,6 +155,7 @@ Limits:
 - A quotation whose context changed stays unknown until a person reviews it, even when the page still contains the quotation.
 - A cited fact a person set aside for another (facts resolve) is unknown with an Action to cite the kept fact instead, or a current fact once the kept one can no longer be cited: a sync never makes it current.
 - A selected option supporting a must requirement with a project-specific capability needs a cited fact linked to that capability for one of its products. Losing the last such link makes its evidence unknown.
+- A selected option that relies on a required integration must cite the primary capability and the role of every required product in the same candidate.
 
 ## `config.coverage`
 

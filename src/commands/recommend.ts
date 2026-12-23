@@ -5,25 +5,28 @@ import type { Action, Untrusted } from "../core/schema/actions.ts";
 import { ReqId } from "../core/schema/common.ts";
 import { adviceEvidence, adviceReferences } from "../discover/advice-evidence.ts";
 import { loadCatalog } from "../discover/catalog.ts";
-import { compareDesigns } from "../discover/design-comparison.ts";
+import { compareDesigns, requiresSeparateLookup } from "../discover/design-comparison.ts";
 import { designs } from "../discover/choices.ts";
 import { splitGoal } from "../discover/goal.ts";
+import { investigations, launchResearch } from "../discover/investigations.ts";
 import { indexHealth } from "../discover/listing-changes.ts";
 import { type ProductIndex, readProductIndex } from "../discover/product-index.ts";
 import { researchProduct } from "../discover/product-research.ts";
 import { searchProducts } from "../discover/product-search.ts";
 import { profileFields, projectProfile } from "../discover/project-profile.ts";
-import { dependencies, matchingAdditions, researchFocus, roleEvidence, roleSearches } from "../discover/role-search.ts";
+import { compareRoles } from "../discover/role-comparisons.ts";
+import { dependencies, distinctAdditions, matchingAdditions, researchFocus, roleEvidence, roleSearches } from "../discover/role-search.ts";
 import { recentOptions } from "../discover/recent-options.ts";
 import { type Command, type CommandContext, type Flags, runCommand, stateRootFor } from "./context.ts";
 import { citePages, comparisonFetcher, sourceActions } from "./products.ts";
+import { recommendationText } from "../report/recommendation.ts";
 
 export const Recommendation = z.strictObject({
   query: z.string().trim().min(1).max(2000).optional().describe("Local goal and constraints, required unless a recorded requirement is supplied."),
   ...profileFields,
   roles: z.array(z.string().trim().min(1).max(120).refine(s => !s.includes(","))).min(1).max(4)
     .refine(a => new Set(a.map(s => s.normalize("NFKC").toLowerCase())).size === a.length).optional()
-    .describe("One to four required jobs. Use short, product-neutral phrases to search listings and announcements separately for each job. Keep optional jobs separate."),
+    .describe("One to four required jobs. Use short product-neutral phrases, preferably in English, to compare combinations and recent alternatives one job at a time. Omit optional jobs."),
   project: z.boolean().optional().describe("Read static project inputs in the server's pinned repository. Requires --advice-repo or --repo."),
   requirement: ReqId.optional().describe("Use a recorded requirement in the pinned project. Requires --advice-repo or --repo."),
   archive: z.boolean().optional().describe("Also search a bounded archive of Blog and Changelog entries. Requires network access."),
@@ -84,14 +87,19 @@ type Request = Awaited<ReturnType<typeof readRequest>>;
 
 function selectCandidates(request: Request, index: ProductIndex, health: ReturnType<typeof indexHealth>) {
   const { current, query, registered } = request;
-  const { terms, roles: duties } = splitGoal(query, request.phrases, request.ga);
+  const { terms, roles: duties } = splitGoal(query, request.phrases, request.ga, current);
+  const capabilities = new Set([...terms.capabilities, ...registered?.capabilities ?? []]);
+  if (requiresSeparateLookup(capabilities, [terms.phrase, ...duties.map(role => role.phrase)])) {
+    for (const part of [terms, ...duties]) part.omit.add("kv");
+  }
   const changed = new Set(health.new_listings);
   const searches = roleSearches(duties, index, current, changed, health.healthy);
   const options = designs(terms, current, registered);
   const context = registered && { ...registered, capabilities: [] };
   for (const duty of duties) {
     // A self-contained implementation cue need not appear in the background request.
-    const extra = designs(duty, current, context).find(o => o.id !== "single-service" && !options.some(c => c.id === o.id));
+    const job = duty.writes.size || !terms.writes.size ? duty : { ...duty, writes: terms.writes };
+    const extra = designs(job, current, context).find(o => o.id !== "single-service" && !options.some(c => c.id === o.id));
     if (extra) options.push(extra);
   }
   const roles = new Map(options.flatMap(o => o.products.map(slug => [slug, o.id] as const)));
@@ -102,22 +110,42 @@ function selectCandidates(request: Request, index: ProductIndex, health: ReturnT
   // Compare additions against the entire inventory before limiting the result for the agent.
   const fresh = ranked.filter(p => changed.has(p.slug)).slice(0, 3).map(p => p.slug);
   const inUse = ranked.filter(p => current.includes(p.slug)).slice(0, 3).map(p => p.slug);
-  const capabilities = new Set([...terms.capabilities, ...registered?.capabilities ?? []]);
-  const required = dependencies(capabilities);
-  const rolesToCheck = new Set([...capabilities, ...required.map(r => r.capability)]);
-  const matching = loadCatalog().products.filter(p => p.capabilities.some(c => capabilities.has(c.capability))
+  const allowedCapabilities = capabilities.difference(terms.blocked);
+  const required = dependencies(allowedCapabilities);
+  const comparison = [...terms.comparison].filter(cap => !capabilities.has(cap));
+  const rolesToCheck = new Set([...allowedCapabilities, ...comparison, ...required.map(r => r.capability)]).difference(terms.blocked);
+  const alternatives = loadCatalog().products.filter(p => p.capabilities.some(c => comparison.includes(c.capability))).map(p => p.id).filter(allowed);
+  const matching = loadCatalog().products.filter(p => p.capabilities.some(c => allowedCapabilities.has(c.capability))
     || (current.includes(p.id) && p.gaps?.some(c => capabilities.has(c.capability)))).map(p => p.id).filter(allowed);
   const leads = searches.flatMap(s => s.candidates.slice(0, 1));
-  const mustShow = unique([...leads, ...roles.keys(), ...required.map(r => r.product).filter(allowed),
-    ...fresh, ...searches.flatMap(s => s.candidates)]);
+  const mustShow = unique([...leads, ...roles.keys(), ...required.map(r => r.product).filter(allowed), ...alternatives,
+    ...fresh, ...searches.flatMap(s => s.candidates), ...searches.flatMap(s => distinctAdditions(s.new_listings, current))]);
   const shortlist = unique([...mustShow, ...matching.filter(id => current.includes(id)), ...top, ...matching, ...inUse])
     .slice(0, Math.max(14, mustShow.length));
-  return { options, roles, terms, shortlist, fresh, capabilities, rolesToCheck, searches };
+  return { options, roles, terms, shortlist, fresh, capabilities, comparison, rolesToCheck, searches };
+}
+
+function resolveFormAssignments(inQuery: boolean, searches: ReturnType<typeof roleSearches>, actions: Action[]) {
+  const roles = searches.filter(s => s.terms.formConflict).map(s => s.index);
+  if (!inQuery && !roles.length) return {};
+  actions.push(makeAction("recommend-form-handler", {
+    kind: "ask_user", actor: "user", template: "recommend.confirm-form-handler",
+    argv: ["help", "recommend"],
+    options: ["Identify the recipient of each form. Keep the existing backend for overlapping assignments until the intended handler is confirmed."],
+    doneWhen: "the recipient of each form has been confirmed and the revised request distinguishes the existing handler from any new handler",
+  }));
+  return { form_handler_conflict: { in_query: inQuery, role_indexes: roles } };
 }
 
 type Products = Awaited<ReturnType<typeof adviceEvidence>>["products"];
 
-function followUp(actions: Action[], request: Request, products: Products, missing: string[]) {
+function followUp(actions: Action[], request: Request, products: Products, missing: string[], blocked: ReadonlySet<string>) {
+  if (request.registered?.capabilities.some(c => blocked.has(c))) actions.push(makeAction("recommend-declared-scope", {
+    kind: "ask_user", actor: "user", template: "recommend.confirm-declared-scope",
+    argv: ["help", "req"],
+    options: ["Confirm which operations the requirement allows. Update its wording or the declared capabilities and compare again."],
+    doneWhen: "the saved capabilities agree with the confirmed scope or the decision records why the disputed operation remains unresolved",
+  }));
   const project = request.profile.project;
   if (project?.capabilities_source === "guessed") actions.push(makeAction("recommend-capabilities", {
     kind: "fill_requirement", actor: "agent", template: "recommend.confirm-capabilities",
@@ -142,7 +170,7 @@ function followUp(actions: Action[], request: Request, products: Products, missi
   actions.push(makeAction("recommend-review", {
     kind: "review_decision", actor: "either", template: "recommend.verify-fit",
     argv: ["products", "compare", "<candidate IDs>", "--query", "<short workload terms>", "--verify"],
-    options: ["Compare the existing design with a different implementation and relevant recent releases. Verify hard requirements, stage, account entitlements, usage and limits before adoption."],
+    options: ["Compare the existing design with a different implementation and relevant recent releases. Check role gaps and verify every proposed integration, plan, release stage, quota and account entitlement before adoption."],
     doneWhen: "the recommendation cites primary evidence for the required conditions and states what to defer, reject or verify for each remaining alternative",
   }));
 }
@@ -162,7 +190,7 @@ export const recommend: Command = (argv, ctx) => runCommand(ctx, "recommend", ar
     unrecognized_products: request.current.length - current.length,
   };
   const health = indexHealth(snapshot, index);
-  const { options, roles, terms, shortlist, fresh, capabilities, rolesToCheck, searches } = selectCandidates({ ...request, current }, index, health);
+  const { options, roles, terms, shortlist, fresh, capabilities, comparison, rolesToCheck, searches } = selectCandidates({ ...request, current }, index, health);
   const topics = unique(options.flatMap(option => {
     if (option.id === "managed-tables") return ["basin-pipelines", "basin-catalog"];
     if (option.id === "analytical-storage" || option.id === "custom-index") return option.products.slice(0, 1);
@@ -175,23 +203,43 @@ export const recommend: Command = (argv, ctx) => runCommand(ctx, "recommend", ar
   const actions = [...sourceActions(index), ...news?.actions ?? []];
   const untrusted: Untrusted[] = [...news?.untrusted ?? []];
   const leads = news?.leads ?? [];
-  const extra = unique(leads.flatMap(lead => lead.product_ids)).filter(id => !shortlist.includes(id) && !terms.omit.has(id)).slice(0, 2);
+  const live = new Set(index.sources.filter(s => s.origin === "live").map(s => s.source));
+  const listed = new Set(index.products.filter(p => p.listings.some(l => live.has(l.source))).map(p => p.slug));
+  const launch = launchResearch(terms, searches, leads, fresh, listed, current);
+  const extra = unique([...launch.focus.keys(), ...leads.flatMap(lead => lead.product_ids)])
+    .filter(id => !shortlist.includes(id) && !terms.omit.has(id)).slice(0, 2);
   const selected = [...shortlist, ...extra].map(slug => ({ slug, listing: index.products.find(p => p.slug === slug), role: roles.get(slug) }));
-  const { products, facts, unresolved } = await adviceEvidence(selected, rolesToCheck, plans, { fetcher, now, offline }, untrusted);
-  const priority = researchFocus(searches);
-  const targets = selected.flatMap(({ listing }, i) => {
-    if (!listing || (!priority.has(listing.slug) && products[i]!.claims.length)) return [];
-    return [{ listing, i, focus: priority.get(listing.slug) ?? terms }];
-  });
+  const { products, facts, unresolved } = await adviceEvidence(selected, rolesToCheck, plans, { fetcher, now, offline, blocked: terms.blocked }, untrusted);
+  const priority = researchFocus(searches, launch.focus);
   const count = searches.length ? 4 : 2;
-  const pages = offline ? [] : await Promise.all(targets.slice(0, count).map(async ({ listing, i, focus }) => ({
+  const ordinary = new Set(selected.filter((p, i) => p.listing && (priority.has(p.slug) || !products[i]!.claims.length)).slice(0, count));
+  const targets = selected.flatMap((row, i) => {
+    const { listing, slug } = row;
+    if (!listing || (!ordinary.has(row) && !launch.focus.has(slug))) return [];
+    return [{ listing, i, focus: priority.get(slug) ?? launch.focus.get(slug) ?? terms }];
+  });
+  const pages = offline ? [] : await Promise.all(targets.map(async ({ listing, i, focus }) => ({
     slug: listing.slug, i, reading: await researchProduct(fetcher, listing, index, focus, now),
   })));
   const research = pages.map(({ slug, i, reading }) => ({ slug, ...citePages(reading, i, untrusted) }));
   const role_searches = roleEvidence(searches, products, research.map(r => r.slug), terms.omit);
-  const alternatives = compareDesigns(options, products, current, capabilities, {
-    groups: role_searches.map(s => s.supported_by), ga: terms.ga, omit: terms.omit, partial: profile.project?.partial, unconfirmed: profile.project?.unconfirmed,
+  const compared = compareDesigns(options, products, current, capabilities, {
+    suppliedVectors: terms.suppliedVectors,
+    groups: role_searches.filter(s => !searches[s.index]!.terms.declinedModel).map(s => s.supported_by),
+    ga: terms.ga, omit: terms.omit, partial: profile.project?.partial, unconfirmed: profile.project?.unconfirmed,
   });
+  const quotes = new Map(untrusted.map(u => [u.source, u.text]));
+  const alternatives = compareRoles(compared, role_searches, {
+    leads, healthy: health.healthy, readings: research, required: capabilities,
+    quotes, searches,
+  });
+  const checks = investigations(launch.trails, alternatives, products, research, quotes);
+  if (checks.length) actions.push(makeAction("recommend-launch", {
+    kind: "review_decision", actor: "agent", template: "recommend.check-launch",
+    argv: ["products", "search", "--query", "<one job or product>", "--archive"],
+    options: ["Verify the provider and release date, compare each job with the current design, and check terms, limits and integration in the product documentation."],
+    doneWhen: "the proposed change has current evidence for the requested job and constraints or a recorded reason to defer or decline it",
+  }));
   // A role-based design might be the only one that combines these products.
   const examples = new Set(alternatives.options.flatMap(o => o.example_fact_ids ?? []));
   for (const fact of facts) examples.delete(fact.id);
@@ -205,23 +253,31 @@ export const recommend: Command = (argv, ctx) => runCommand(ctx, "recommend", ar
     argv: ["products", "list"],
     doneWhen: "unrecognized IDs have been reconciled with the inventory or the decision records the unresolved products",
   }));
-  if (!alternatives.options.length || role_searches.some(row => !row.supported_by.length)) actions.push(makeAction("recommend-unmapped", {
+  if (!alternatives.options.length || terms.omit.has("kv") || role_searches.some(row => !row.supported_by.length)) actions.push(makeAction("recommend-unmapped", {
     kind: "fetch_source", actor: "agent", template: "recommend.unmapped-workload",
     argv: ["products", "search", "--query", "<one missing capability>", "--updates"],
     doneWhen: "each requested role has primary evidence for at least one option or a documented reason to continue outside the current index",
   }));
-  followUp(actions, request, products, unresolved);
+  const formAssignments = resolveFormAssignments(terms.formConflict, searches, actions);
+  followUp(actions, request, products, unresolved, terms.blocked);
   const result = {
     profile, excluded_signals: terms.excluded, ga_requested: terms.ga, basis: offline ? "snapshot" : "online", checked_at: offline ? null : now,
     declared_capabilities: request.registered?.capabilities ?? [], inferred_capabilities: [...terms.capabilities],
+    ...(comparison.length ? { comparison_only_capabilities: comparison } : {}),
+    ...formAssignments,
     inventory_size: index.products.length, indexes: health.sources,
     ...alternatives, role_searches,
-    emerging: { new_listings: matchingAdditions(fresh, health.healthy), sources: news?.sources ?? [], leads, history_complete: false },
+    emerging: { new_listings: matchingAdditions(fresh, health.healthy), sources: news?.sources ?? [], leads, investigations: checks, history_complete: false },
     products, facts, research, fit: "not_assessed",
   };
   return { parts: {
     results: [result], actions, untrusted, errors: [],
     summary: (offline ? "Packaged snapshot. " : "Public research. ") + alternatives.options.length + " conditional designs, " + products.length +
       " products to compare, " + leads.length + " announcement leads. Verify eligibility and project fit before adoption.",
-  } };
+  }, render: env => recommendationText(env, alternatives, {
+    leads: unique(checks.flatMap(c => c.product ? [c.product] : [])), unrecognized: profile.unrecognized_products,
+    partial: profile.project?.partial, ja: flags.lang === "ja",
+    sources: result.emerging.sources, indexes: health.sources.filter(s => s.needs_review).map(s => s.source),
+    missing: unresolved.length,
+  }) };
 });

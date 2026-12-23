@@ -715,6 +715,20 @@ it.each([
   ["社内ツールからの情報漏えいを防ぎたい", "product:dlp"],
   ["公開 IP なしで社内の開発環境に接続したい", "cloudflare-one/networks/connectors/cloudflare-tunnel"],
   ["Distribute incoming requests across multiple healthy servers", "load-balancing"],
+  ["Create Bulk Redirects across domains", "rules"],
+  ["Send visitors to a new host with Single Redirects", "rules"],
+  ["URL forwarding for a domain move", "rules"],
+  ["複数のサイトに一括リダイレクトを設定", "rules"],
+  ["古いパスからのURL転送を管理する", "rules"],
+  ["リンクを新しいページへ３０１転送する", "rules"],
+  ["以前のサイトでURL転送設定を管理する", "rules"],
+  ["旧ページ向け301転送設定", "rules"],
+  ["移行に向けてURL対応表作成を行う", "rules"],
+  ["Return a permanent 301 for retired posts", "rules"],
+  ["Use a temporary 307 when a path moves", "rules"],
+  ["Keep the path when sending visitors to a new domain", "rules"],
+  ["サイト移転のために旧URLと新URLを対応表で指定する", "rules"],
+  ["Switch from an OAuth redirect URI to a new target with Single Redirects", "rules"],
 ])("finds a lead for %s without inventing a catalog claim", async (query, slug) => {
   const { result, requests, env } = await run(["search", "--query", query, "--offline", "--limit", "5"]);
   expect(requests).toEqual([]);

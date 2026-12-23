@@ -1,0 +1,22 @@
+{
+  "name": "flareplan",
+  "owner": {
+    "name": "The FlarePlan authors"
+  },
+  "metadata": {
+    "description": "Compare Cloudflare services and revisit decisions when new capabilities arrive."
+  },
+  "plugins": [
+    {
+      "name": "flareplan",
+      "version": "0.10.1",
+      "description": "Compare Cloudflare services with the FlarePlan skill and local MCP server. The first launch downloads verified files from GitHub and Node.js.",
+      "source": {
+        "source": "git-subdir",
+        "url": "https://github.com/ojungo69/flareplan.git",
+        "path": "plugin",
+        "ref": "v0.10.1"
+      }
+    }
+  ]
+}

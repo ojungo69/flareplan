@@ -69,17 +69,20 @@ export async function adviceReferences(ids: Set<string>, options: Reading, untru
 /** Fetch each cited page once. A failed online read cannot inherit a packaged plan or maturity judgment. */
 export async function adviceEvidence(
   selected: Selection[], capabilities: Set<string>, plans: PlanInput,
-  options: Reading, untrusted: Untrusted[],
+  options: Reading & { blocked: ReadonlySet<string> }, untrusted: Untrusted[],
 ) {
   const references = selected.map(({ slug, listing, role }) => {
     const ids = new Set(capabilities);
-    if (role && role !== "single-service" && role !== "recover-database") for (const id of roleClaims[slug] ?? []) ids.add(id);
+    const separateUse = role === "public-web-results" || role === "browser-control";
+    if (role && !separateUse && role !== "single-service" && role !== "recover-database") {
+      for (const id of roleClaims[slug] ?? []) if (!options.blocked.has(id)) ids.add(id);
+    }
     return catalogReferences(listing ?? { url: productHomeUrl(slug) }, ids);
   });
-  const ids = new Set(selected.flatMap(({ slug }, i) => [...references[i]!.ids, ...planFactIds(slug)]));
+  const ids = new Set(selected.flatMap(({ slug }, i) => [...references[i]!.ids, ...planFactIds(slug, capabilities)]));
   const { verified, facts, unresolved } = await adviceReferences(ids, options, untrusted);
   const products = selected.map(({ slug, listing }, i) => {
-    const { condition, ...access } = planAccess(slug, plans, verified);
+    const { condition, ...access } = planAccess(slug, plans, verified, capabilities);
     const key = "products[" + i + "].";
     const { stage, claims } = references[i]!;
     const unavailable = (ref: { fact_ids: string[] }) => ref.fact_ids.some(id => !verified.has(id));

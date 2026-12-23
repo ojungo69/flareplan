@@ -7,7 +7,8 @@ import { accountDigest } from "../../src/collect/account/inventory.ts";
 import { saveAccountSnapshot } from "../../src/collect/account/store.ts";
 import { loadModel } from "../../src/core/engine.ts";
 import { makeId } from "../../src/core/ids.ts";
-import { applyJudgments, buildPacket } from "../../src/protocol/packet.ts";
+import { acceptance, applyJudgments, buildPacket } from "../../src/protocol/packet.ts";
+import { loadCatalog } from "../../src/discover/catalog.ts";
 import { reviewProposal } from "../../src/protocol/review.ts";
 import type { CodeSnapshot } from "../../src/core/schema/code.ts";
 import { Decision, Requirement, type SourceFact } from "../../src/core/schema/records.ts";
@@ -28,6 +29,58 @@ const run = (evidence: Ref[], over: Parameters<typeof model>[0] = {}) => evidenc
 const inSnapshot = `${account.id}:kv_namespace/00000000000000000000000000000001`;
 
 describe("evidence.integrity (spec §9.2)", () => {
+  it.each([
+    ["r2", "object-event-notifications", "SF-r2-notification-action", "queues", "async-messaging", "SF-row-queues"],
+    ["web-search", "public-web-search", "SF-public-web-search", "ai-gateway", "web-search-routing", "SF-search-through-gateway"],
+  ])("checks evidence for both sides of the required %s integration", (primary, capability, source, dependency, duty, fact) => {
+    const req = Requirement.parse(JSON.parse(readFileSync(fileURLToPath(new URL("../../fixtures/schema/Requirement.json", import.meta.url)), "utf8")));
+    req.input.capabilities = [capability];
+    const d = decision([{ fact: source }]);
+    const selected = d.candidates[0]!;
+    selected.products = [primary];
+    const claim = selected.claims[0]!;
+    claim.verdict = "supports";
+    const m = model({ catalog: loadCatalog(), requirements: [req], decisions: [d] });
+    const judge = () => acceptance({ about: { candidate: d.selected, requirement: req.id }, evidence: claim.evidence.filter(e => "fact" in e),
+      reasoning: "Check the components used by this integration.", verdict: "supports" }, selected, m);
+    const packet = () => buildPacket(d, d.selected, m);
+    const evaluate = () => evidenceIntegrity.evaluate(m)[0]!;
+    const initial = packet();
+    const extra = { requirement: req.id, capability: duty, required_by: capability, product: dependency };
+    expect(initial.packet.capability_facts).toContainEqual({ ...extra, fact_ids: [] });
+    expect(judge()).toEqual({ accepted: false, reason: "no_capability_fact:" + duty });
+    expect(evaluate()).toMatchObject({ status: "unknown", actions: [{ why: { template: "selected_dependency_unverified" } }] });
+    claim.evidence.push({ fact });
+    expect(evaluate().status).toBe("unknown");
+    expect(judge().accepted).toBe(false);
+    selected.products.push(dependency);
+    expect(packet().id).not.toBe(initial.id);
+    expect(packet().packet.capability_facts).toContainEqual({ ...extra, fact_ids: expect.arrayContaining([fact]) });
+    expect(evaluate().status).toBe("pass");
+    expect(judge().accepted).toBe(true);
+    claim.evidence = [{ fact }];
+    expect(evaluate().status).toBe("unknown");
+    expect(judge().reason).toBe("no_capability_fact:" + capability);
+    claim.evidence = [{ fact: source }];
+    expect(evaluate().status).toBe("unknown");
+    expect(judge().reason).toBe("no_capability_fact:" + duty);
+    req.input.priority = "should";
+    expect(evaluate().status).toBe("pass");
+    expect(judge().accepted).toBe(true);
+  });
+
+  it.each(["set_aside", "retired"] as const)("declines a %s fact even if its stored freshness still says current", kind => {
+    const id = "SF-kv-no-atomic";
+    const d = decision([{ fact: id }]);
+    const req = Requirement.parse(JSON.parse(readFileSync(fileURLToPath(new URL("../../fixtures/schema/Requirement.json", import.meta.url)), "utf8")));
+    const m = model({ requirements: [req] });
+    const evidence = { at: NOW, reason: "A reviewer removed this reference.", ...(kind === "set_aside" ? { kept: "SF-row-queues" } : {}) };
+    m.facts.set(id, { ...seed.get(id)!, freshness: "current", [kind]: evidence });
+    expect(acceptance({ about: { candidate: d.selected, requirement: req.id }, evidence: [{ fact: id }],
+      reasoning: "Check for a conflict.", verdict: "contradicts" }, d.candidates[0]!, m))
+      .toEqual({ accepted: false, reason: "fact_not_current:" + id });
+  });
+
   it("keeps a current quote with a changed context open until a person reviews it", () => {
     const id = "SF-d1-conditional-update";
     const facts = new Map(seed);

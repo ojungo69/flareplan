@@ -38,9 +38,8 @@ local only), read it first: it says who leads the work and what comes next.
 - A rule whose results change bumps its `version`, so cached results of the old version are not reused.
 - `pnpm build` must keep working; `plugin/scripts/flareplan` prefers `src/cli.ts`. After changes to what ships
   (`package.json`, `plugin/`, `catalog/` or the build), also run `pnpm test:pack`.
-- CI (`.github/workflows/ci.yml`) runs on every pull request: typecheck, the tests, the dev cases, the build and
-  `pnpm test:pack` on Node 22, 24 and 26; `./scripts/clean-corpus.sh` and `pnpm mutation` on Node 26;
-  `scripts/bun-smoke.sh` on a pinned Bun (the weekly run uses the newest Bun).
+- CI (`.github/workflows/ci.yml`) runs typecheck, the tests, the dev cases, the build and `pnpm test:pack`
+  on Node 22, 24 and 26. It also runs `./scripts/clean-corpus.sh` and `pnpm mutation` on Node 26.
 - Run every command to completion and read its result before you go on; never end a turn while a command still runs.
 
 ## Boundaries
@@ -65,9 +64,9 @@ local only), read it first: it says who leads the work and what comes next.
   Japanese under `docs/superpowers/specs/`, then implement it.
 - The honesty rules and the boundaries above are not delegated: propose a change to them to the owner, in Japanese,
   and wait for the answer.
-- Releases: the lead agent may release a commit that meets the merge criteria below, as CONTRIBUTING.md "Releasing"
-  describes: it pushes the version tag, the Release workflow stages the package on npm, and the owner approves it
-  with 2FA. Changing the repository's visibility needs the owner's explicit OK each time.
+- The lead agent may release a commit that meets the merge criteria below as described in CONTRIBUTING.md.
+  Verify the tagged workflow's server and checksum before attaching them to the GitHub release.
+  Changing the repository's visibility needs the owner's explicit OK each time.
 - The design (`docs/superpowers/specs/2026-12-06-flareplan-design.md`) and plan
   (`docs/superpowers/plans/2026-12-06-flareplan.md`) are in Japanese; keep their language when you update them.
   Everything else (code comments, docs, commit messages, PR text) is plain English prose. Questions and reports to the
@@ -108,7 +107,7 @@ agent to.
 - `evals/dev` (the dev cases), `evals/bc` (the B/C comparison driver), `fixtures/` (workers, clean-corpus templates,
   recorded `cf` runs), `docs/eval/` (evaluation reports).
 - `LICENSE` (Apache-2.0) and `NOTICE` (third-party material and its licenses), `CONTRIBUTING.md`, `SECURITY.md`,
-  `CHANGELOG.md`, `.github/` (CI, Dependabot, issue and pull request templates), `scripts/pack-smoke.sh` (packs,
-  installs and runs the npm package).
+  `CHANGELOG.md`, `.github/` (CI, Dependabot, issue and pull request templates), `scripts/pack-smoke.sh`
+  (exercises the standalone plugin server and compiled local tools in separate directories).
 - Run from source: `node src/cli.ts <command> --json`. Copy a fixture to a temporary directory before running the CLI
   on it.

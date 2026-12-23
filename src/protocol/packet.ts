@@ -1,6 +1,6 @@
 import * as z from "zod";
 import { publicFactCitation } from "../collect/sources/public-text.ts";
-import { tiedFacts } from "../discover/catalog.ts";
+import { capabilityEvidence } from "../discover/catalog.ts";
 import { digest } from "../core/canonical.ts";
 import { loadModel } from "../core/engine.ts";
 import { didYouMean, FlareplanError } from "../core/errors.ts";
@@ -28,7 +28,8 @@ const RULES = [
   "quote_used must be copied from the fact's quote.",
 ];
 
-export { acceptance, tiedFacts };
+export { acceptance };
+export { tiedFacts } from "../discover/catalog.ts";
 
 // Only stable content: no clock, so a packet built today still matches tomorrow unless what it shows changed.
 function packetContent(d: Decision, c: DecisionCandidate, m: Model) {
@@ -36,6 +37,8 @@ function packetContent(d: Decision, c: DecisionCandidate, m: Model) {
   const files = new Map(m.code.files.map((f) => [f.path, f.digest]));
   const evidence = c.claims.flatMap((cl) => cl.evidence);
   const requirements = d.requirements.map((id) => ({ id, r: m.requirements.find((x) => x.id === id) }));
+  const evidenceRows = requirements.flatMap(({ r }) => r ? r.input.capabilities.flatMap(cap =>
+    capabilityEvidence(m, c.products, cap).map(row => ({ requirement: r.id, ...row }))) : []);
   const project = m.catalog.project_evidence?.filter(link => c.products.includes(link.product)
     && requirements.some(({ r }) => r?.input.capabilities.includes(link.capability)));
   return {
@@ -55,8 +58,10 @@ function packetContent(d: Decision, c: DecisionCandidate, m: Model) {
       const f = codeFacts.get(key);
       return f ? { key, kind: f.kind, file: codeFile(key), file_digest: files.get(codeFile(key)) ?? null } : { key, found: false };
     }),
-    capability_facts: requirements.flatMap(({ r }) => (r ? r.input.capabilities.map((capability) => ({ requirement: r.id, capability, fact_ids: [...tiedFacts(m, c.products, capability)] })) : [])),
-    rules: RULES,
+    capability_facts: evidenceRows,
+    rules: evidenceRows.some(row => "required_by" in row)
+      ? [...RULES, "A must requirement also needs a citation for every required_by row. An empty list means this candidate lacks supporting product evidence."]
+      : RULES,
   };
 }
 

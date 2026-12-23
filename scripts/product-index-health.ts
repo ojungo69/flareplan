@@ -6,6 +6,7 @@ import { designExamples } from "../src/discover/choices.ts";
 import { verifiedPassage } from "../src/discover/catalog-check.ts";
 import { httpFetcher } from "../src/collect/sources/fetcher.ts";
 import { readPublicationWindows, type SourceWindow } from "../src/collect/sources/publications.ts";
+import { emptyRange, recordDay } from "../src/collect/sources/publication-time.ts";
 import { readInOrder, type Fetcher } from "../src/core/io.ts";
 import { localQuery } from "../src/discover/product-search.ts";
 import { researchProduct } from "../src/discover/product-research.ts";
@@ -79,34 +80,17 @@ function publicationProblem(window: SourceWindow, previousBlogUrls: number): str
   return window.body_search?.records_with_body ? null : "blog_prose_unread";
 }
 
-function publicationTime(date: string): number {
-  const iso = /^(\d{4}-\d\d-(\d\d))(?=T|$)/.exec(date);
-  if (iso) {
-    const day = new Date(iso[1] + "T00:00:00Z");
-    return day.getUTCDate() === Number(iso[2]) ? Date.parse(date) : Number.NaN;
-  }
-  const named = /\b(?:(\d{1,2}) [A-Z][a-z]{2} \d{4}|[A-Z][a-z]{2} (\d{1,2}), \d{4})\b/.exec(date);
-  if (!named) return Number.NaN;
-  const midnight = new Date(named[0] + " 00:00:00 GMT");
-  if (midnight.getUTCDate() !== Number(named[1] ?? named[2])) return Number.NaN;
-  return date === named[0] ? midnight.getTime() : Date.parse(date);
-}
-
 function newestSampledDay(items: SourceWindow["items"]): string | null {
-  let latest = -Infinity;
-  for (const { date } of items) {
-    if (!date) continue;
-    const value = publicationTime(date);
-    if (Number.isFinite(value)) latest = Math.max(latest, value);
-  }
-  return Number.isFinite(latest) ? new Date(latest).toISOString().slice(0, 10) : null;
+  const range = emptyRange();
+  for (const { date } of items) recordDay(range, date);
+  return range.newest_day;
 }
 
 /** The scheduled check measures the archive and the reader. An HTTP success alone does not exercise either. */
 export function publicationHealth(windows: SourceWindow[], previousBlogUrls = BLOG_URLS_ON_2026_12_12) {
   const sources = windows.map(window => {
     const { items, ...coverage } = window;
-    return { ...coverage, newest_sampled_publication_day: newestSampledDay(items), health_problem: publicationProblem(window, previousBlogUrls) };
+    return { ...coverage, newest_sampled_publication_day: window.date_range?.newest_day ?? newestSampledDay(items), health_problem: publicationProblem(window, previousBlogUrls) };
   });
   const missing_sources = (["changelog", "blog", "wrangler"] as const).filter(name => !sources.some(s => s.source === name));
   const healthy = missing_sources.length === 0 && sources.every(source => source.health_problem === null);

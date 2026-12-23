@@ -148,7 +148,43 @@
     "business": "additional_purchase",
     "enterprise": "listed",
     "condition": "Spectrum is unavailable on Free and costs extra on Pro and Business. Enterprise lists Spectrum, with a paid add-on required for custom TCP or UDP applications.",
-    "fact_ids": ["SF-plan-spectrum-plans", "SF-plan-spectrum", "SF-plan-spectrum-custom"]
+    "fact_ids": ["SF-plan-spectrum-plans", "SF-plan-spectrum", "SF-plan-spectrum-custom"],
+    "feature": {
+      "for_capability": "custom-tcp-proxy",
+      "requires_add_on": true,
+      "scope": "zone",
+      "free": "plan_change",
+      "pro": "plan_change",
+      "business": "plan_change",
+      "enterprise": "additional_purchase",
+      "condition": "Custom TCP with an IP or DNS origin requires an Enterprise subscription and the Spectrum add-on. Confirm whether the account has already purchased it.",
+      "fact_ids": ["SF-plan-spectrum-plans", "SF-spectrum-ip-origin", "SF-plan-spectrum-custom"]
+    }
+  },
+  "tunnel": {
+    "scope": "separate",
+    "state": "listed",
+    "condition": "Tunnel is listed on all plans. Confirm the published application's terms and any separate identity requirements.",
+    "fact_ids": ["SF-plan-tunnel"]
+  },
+  "web-search": {
+    "scope": "separate",
+    "state": "unverified",
+    "condition": "Verify AI Gateway credits or an existing provider billing arrangement. The zone and Workers plans alone do not establish access.",
+    "fact_ids": ["SF-search-credits"]
+  },
+  "agent-memory": {
+    "scope": "separate",
+    "state": "unverified",
+    "condition": "The private beta currently has no usage charges. Confirm admission and recheck pricing before planning sustained use.",
+    "fact_ids": ["SF-plan-agent-memory", "SF-status-agent-memory"]
+  },
+  "stream": {
+    "scope": "separate",
+    "state": "additional_purchase",
+    "for_capability": "video-storage",
+    "condition": "Stored video needs prepaid capacity. Check existing capacity and separate delivery costs before buying more.",
+    "fact_ids": ["SF-plan-stream-storage"]
   },
   "load-balancing": {
     "scope": "separate",

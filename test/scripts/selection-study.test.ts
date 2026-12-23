@@ -26,6 +26,16 @@ it("rejects fabricated attributions, mismatched IDs and links outside the reply"
   }
 });
 
+it("replays complete offline answers including the unresolved exit code", async () => {
+  const { responseFor } = await import("../../evals/selection/discovery.ts");
+  const input = { workers_plan: "free", zone_plan: "unknown", existing: ["workers"], query: "Use an isolated Linux shell" };
+  const answer = await responseFor(input);
+  expect(answer.exit).toBe(4);
+  expect(JSON.parse(answer.raw)).toMatchObject({ command: "recommend", state: "needs_input", results: [{ basis: "snapshot" }] });
+  expect(await responseFor(input)).toEqual(answer);
+  expect((await responseFor(input, ["Linux shell"])).raw).not.toBe(answer.raw);
+});
+
 it("requires all roles in five results or one design and never joins unrelated designs", async () => {
   const { tally } = await import("../../evals/selection/discovery.ts");
   const required = [["first", "other"], ["second"]];
@@ -34,4 +44,39 @@ it("requires all roles in five results or one design and never joins unrelated d
   expect(tallyRows).toEqual({ listing: false, design: false });
   expect(tally(required, ["other", "second"], [["other", "second"]])).toEqual({ listing: true, design: true });
   expect(tally(required, ["first", "second"], [])).toEqual({ listing: true, design: false });
+});
+
+it("adds unrelated background without giving the selector the answer or changing its required roles", async () => {
+  const { backgrounds } = await import("../../evals/selection/familiarity.ts");
+  const row = { id: "probe", language: "en", category: "keep", query: "Keep the record.",
+    workers_plan: "paid", zone_plan: "unknown", existing: ["r2"], required: [["d1"], ["queue", "kv"]] };
+  const inputs = backgrounds(row);
+  expect(inputs.clean).toEqual(row);
+  expect(inputs.preface.query).toMatch(/Workers.*Keep the record\.$/);
+  expect(inputs.postscript.query).toMatch(/^Keep the record\. .*Workers/);
+  expect(inputs.preface.query).not.toMatch(/KV|D1|R2|queue/);
+  expect(inputs.postscript.existing).toEqual(["r2"]);
+  expect(inputs.stack.existing).toEqual(["r2", "workers"]);
+  expect(inputs.stack.query).toBe(row.query);
+  expect(inputs.stack.required).toEqual(row.required);
+  expect(inputs.stack.workers_plan).toBe("paid");
+  expect(row.existing).toEqual(["r2"]);
+});
+
+it("counts first-option losses even when the same design appears further down", async () => {
+  const { summarize } = await import("../../evals/selection/familiarity.ts");
+  const before = [{ id: "A", listing: true, design: true, leading: true, failed: false }];
+  const after = [{ ...before[0]!, leading: false }];
+  expect(summarize(before, after)).toMatchObject({ design: 1, leading: 0, lost_leading: ["A"], failed: 0 });
+  expect(() => summarize(before, [])).toThrow();
+  expect(() => summarize(before, [{ ...after[0]!, id: "B" }])).toThrow();
+});
+
+it("checks for new products outside the targets after selection, independently of coverage", async () => {
+  const { outsideTargets } = await import("../../evals/selection/familiarity.ts");
+  const input = { required: [["r2"], ["d1", "kv"]], existing: ["workers"] };
+  expect(outsideTargets(input, ["kv", "r2", "workers"])).toEqual([]);
+  expect(outsideTargets(input, ["workers", "r2", "d1", "images"])).toEqual(["images"]);
+  expect(outsideTargets(input, ["images"])).toEqual(["images"]);
+  expect(outsideTargets(input, [])).toEqual([]);
 });

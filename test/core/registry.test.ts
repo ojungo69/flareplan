@@ -1,18 +1,25 @@
-import { existsSync, mkdtempSync, statSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { beforeEach, describe, expect, it } from "vitest";
 import { loadRegistry, loadUserConfig, saveRegistry, updateRegistry } from "../../src/core/registry.ts";
 
 describe("registry and user config", () => {
   const saved = process.env.FLAREPLAN_HOME;
   let home: string;
-  beforeEach(() => {
-    home = join(mkdtempSync(join(tmpdir(), "fp-reg-")), "home");
+  beforeEach(({ onTestFinished }) => {
+    const base = mkdtempSync(join(tmpdir(), "fp-reg-"));
+    onTestFinished(() => {
+      expect(process.env.FLAREPLAN_HOME).toBe(saved);
+      expect(existsSync(base)).toBe(false);
+    });
+    home = join(base, "home");
     process.env.FLAREPLAN_HOME = home;
-  });
-  afterEach(() => {
-    process.env.FLAREPLAN_HOME = saved;
+    return () => {
+      if (saved === undefined) delete process.env.FLAREPLAN_HOME;
+      else process.env.FLAREPLAN_HOME = saved;
+      rmSync(base, { recursive: true, force: true });
+    };
   });
 
   it("an absent registry is empty and an absent config is null", async () => {

@@ -50,6 +50,78 @@ function req(input: Record<string, unknown> = {}): Requirement {
 const by = (r: DiscoverResult, key: string) => r.candidates.find((c) => c.key === key)!;
 
 describe("discover", () => {
+  it("leaves a declared but explicitly refused feature open on a shared service", () => {
+    const denied = "browser-automation";
+    const capabilities = [denied, "browser-page-export"];
+    const input = req({ title: "Capture", statement: "No browser automation. Take a screenshot.", capabilities });
+    const result = discover(input, model());
+    expect(result.capabilities).toEqual(capabilities);
+    expect(by(result, "minimal-change")).toMatchObject({
+      products: ["browser-run"], satisfies: ["browser-page-export"], unverified: [denied],
+    });
+    const only = discover(req({ ...input.input, capabilities: [denied] }), model());
+    expect(by(only, "minimal-change")).toMatchObject({ products: [], satisfies: [], unverified: [denied] });
+  });
+
+  it.each(["Review integrations.", "Do not search the public web."])(
+    "keeps a required web search route conditional in %s", statement => {
+      const result = discover(req({ title: "", statement, capabilities: ["web-search-routing"] }), model());
+      const plan = by(result, "minimal-change");
+      expect(result.capabilities).toEqual(["web-search-routing"]);
+      expect(plan.unverified).toContain("web-search-routing");
+      expect(plan.satisfies).not.toContain("web-search-routing");
+      if (statement.startsWith("Do not")) expect(plan.products).toEqual([]);
+      else expect(plan.products).toEqual(expect.arrayContaining(["web-search", "ai-gateway"]));
+    });
+
+  it.each([
+    ["Create a custom TCP proxy with a Worker origin.", "custom-tcp-proxy"],
+    ["Use a TCP reverse proxy for SSH on port 22.", "custom-tcp-proxy"],
+    ["Publish a local web service. We cannot operate a connector.", "public-http-tunnel"],
+    ["No browser automation. Create a screenshot.", "browser-automation"],
+  ])("keeps guesses within scope for %s", (statement, excluded) => {
+    const result = discover(req({ title: "", statement, capabilities: [] }), model());
+    expect(result.capabilities).not.toContain(excluded);
+    expect(result.candidates.flatMap(c => c.satisfies)).not.toContain(excluded);
+  });
+
+  it("keeps a request unresolved rather than adding an explicitly refused dependency", () => {
+    const statement = "Search the public web. We cannot use AI Gateway.";
+    for (const capabilities of [[], ["public-web-search"]]) {
+      const result = discover(req({ title: "", statement, capabilities }), model());
+      expect(result.capabilities).toEqual(["public-web-search"]);
+      expect(by(result, "minimal-change").unverified).toContain("public-web-search");
+      expect(result.candidates.flatMap(c => c.products)).not.toContain("ai-gateway");
+    }
+  });
+
+  it("requires a delivery target before attributing object events to an existing bucket", () => {
+    const r2: Binding = { type: "r2", name: "MEDIA", bucket_name: "sample-media", jurisdiction: "default", remote: false };
+    const result = discover(req({ capabilities: ["object-event-notifications"] }), model({ config: configWith([r2]) }));
+    expect(by(result, "status-quo")).toMatchObject({ products: ["r2"], satisfies: [], unverified: ["object-event-notifications"] });
+    expect(by(result, "minimal-change")).toMatchObject({ products: ["r2", "queues"], satisfies: ["object-event-notifications"] });
+  });
+  it.each([
+    ["public-web-search", ["web-search", "ai-gateway"], "SF-search-through-gateway", true],
+    ["object-event-notifications", ["r2", "queues"], "SF-row-queues", false],
+    ["iceberg-analytics", ["basin-sql", "basin-catalog", "r2"], "", false],
+  ] as const)("includes required intermediaries for %s and verifies their evidence", (ability, products, specific, beta) => {
+    const m = model();
+    const input = req({ capabilities: [ability] });
+    const result = discover(input, m);
+    const minimal = result.candidates.find(c => c.kind === "minimal-change")!;
+    expect(result.capabilities).toEqual([ability]);
+    expect(minimal.products).toEqual(expect.arrayContaining([...products]));
+    const id = specific || m.catalog.products.find(p => p.id === "r2")!.capabilities.find(c => c.capability === "object-storage")!.fact_ids[0]!;
+    expect(minimal.facts.find(f => f.capability === ability)?.fact_ids).toContain(id);
+    if (beta) expect(minimal.unverified).toContain(ability);
+    const facts = new Map(m.facts);
+    facts.delete(id);
+    const missing = discover(input, model({ facts })).candidates.find(c => c.kind === "minimal-change")!;
+    expect(missing.satisfies).not.toContain(ability);
+    expect(missing.unverified).toContain(ability);
+  });
+
   it.each([
     ["AI が書いたコードを隔離して実行する", "sandbox", "isolated-code-execution"],
     ["Run untrusted code in an isolated environment", "dynamic-workers", "isolated-code-execution"],

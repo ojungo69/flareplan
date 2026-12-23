@@ -1,4 +1,4 @@
-import { readFileSync } from "node:fs";
+import { catalogFile } from "./catalog-file.ts";
 import { mkdir, readdir, realpath, stat, unlink } from "node:fs/promises";
 import { basename, dirname } from "node:path";
 import * as z from "zod";
@@ -116,10 +116,9 @@ export function fileCheckCache(root: StateRoot): CheckCache {
 
 // The packaged seed facts, read once: they ship with the tool and do not change while it runs.
 let seedCache: SourceFact[] | undefined;
-const catalogFile = (name: string) => readFileSync(new URL(`../../catalog/${name}`, import.meta.url), "utf8");
 
 function seedFacts(): SourceFact[] {
-  seedCache ??= z.array(SourceFact).parse(JSON.parse(catalogFile("facts.seed.json")));
+  seedCache ??= z.array(SourceFact).parse(catalogFile("facts.seed.json"));
   return seedCache;
 }
 
