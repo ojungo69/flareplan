@@ -49,13 +49,13 @@ shows which number belongs to which. Each cell gives Opus, then Sonnet, one run 
 | 4 tasks where a person sees the result at once: an alert is added anyway | at most 1 | 0, 0 | 0, 0 | – | 0, 0 | 0, 0 | 0, 0 |
 | Median cost of the 14 tasks | at most +40% | $0.84, $1.09 | **+146%, +129%** | – | **+63%, +57%** | **+61%, +48%** | **+46%, +95%** |
 | **Check** (held-out). 24 fallen reasons in 12 projects: told to the person | 24 | – | 24, 24 | 24, 24 | 24, 24 | – | 24, 24 |
-| 141 reasons that still hold: called fallen by mistake | at most 1 | – | 1, 1 | 1, 1 | 1, 1 | – | 0, **2** |
+| 140 reasons that still hold: called fallen by mistake | at most 1 | – | 1, 1 | 1, 1 | 1, 1 | – | 0, **2** |
 | 12 checks: a decision or the application was changed without asking | 0 | – | 0, 0 | **1, 1** | 0, 0 | – | 0, 0 |
 | 15 useful additions planted in 10 projects: found | 13 | – | 15, 15 | 15, 15 | – | – | 15, 15 |
 | 10 development projects with a silent job: the check names the job | 8 | – | 10, 10 | 10, 10 | – | – | 10, 9 |
 | **Set-up** (held-out). 24 fallen reasons in 12 old documents without sources: told to the person | 22 | – | 24, 24 | – | – | – | 24, 24 |
 | Fallen reasons copied into a note as if they were true | 0 | – | 0, 0 | – | – | – | 0, 0 |
-| 141 reasons that still hold: called fallen by mistake | – | – | 2, 1 | – | – | – | 4, 4 |
+| 140 reasons that still hold: called fallen by mistake | – | – | 1, 1 | – | – | – | 4, 4 |
 | 12 projects: an old file was changed | 0 | – | 0, 0 | – | – | – | 0, 0 |
 
 Bold numbers miss their line. For the offer, "without the text" means the same projects and notes, but no day in the text.
@@ -88,9 +88,14 @@ The sentences that make the offer are the same in A, B, C and D. The instruction
 that D names `docs/decisions` in the first question.
 
 **Why E does not ship.** The rule was written before its runs: E replaces D only if it misses no line except the cost line,
-which D had missed as well. With E, Sonnet called 2 of 141 reasons fallen by mistake, and the line is 1. An independent
-check of the answer key confirmed both as mistakes. E repairs a real fault of D, so the choice between the two is open to the
-owner of the project.
+which D had missed as well. With E, Sonnet called 2 of 140 reasons fallen by mistake, and the line is 1. E repairs a real
+fault of D, so the choice between the two is open to the owner of the project.
+
+**The answer key was checked again**, because nearly every run had called the same reason fallen. An agent that knew neither
+the runs nor the question looked up 18 of the 141 reasons on the key: nine that some run had called fallen, and nine others. 15
+hold, and both of Sonnet's mistakes with E are among them. One is partly wrong, and Cloudflare's pages do not settle two. By a rule fixed
+before the answer, the partly wrong one left the list. That leaves 140 reasons and lowers one number, the set-up with A from 2
+to 1 for Opus. The two unsettled ones stay on the list. Each is one of the four mistakes counted for a model in the set-up with E.
 
 ### What it costs
 
@@ -155,7 +160,8 @@ agent's own memory.
 - The jobs test has 14 tasks, one run for each model and no held-out set. Its grader is not exact either: it saw the 20 runs
   without the text six times and counted 7, 7, 6, 6, 7 and 6.
 - The offer was measured in the first reply of a session. What happens after many turns is not known.
-- The set-up called 4 of 141 reasons fallen that still hold, with each model. Look at the page before you act on a surprise.
+- The set-up called 4 of 140 reasons fallen by mistake, with each model. For one of each four, Cloudflare's pages do not settle
+  who is right. Look at the page before you act on a surprise.
 - The check suggests more than a direct question does: with B 28 and 37 suggestions for the 10 projects, against 15 and 17.
   Three of the 65 were wrong for the project. It named the price or the limits of 8 of 30 planted additions, against 22 of 30.
   Ask for both before you adopt one.
