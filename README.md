@@ -2,6 +2,26 @@
 
 [English](README.md) · [日本語](README.ja.md) · [Releases](https://github.com/ojungo69/flareplan/releases) · [Apache 2.0](LICENSE)
 
+> [!IMPORTANT]
+> **FlarePlan was retired on December 24, 2026. Please use Cloudflare's own tools instead.** FlarePlan gets no more updates
+> or fixes, security fixes included. Everything below this box describes v0.10.1 as it was released.
+>
+> To choose Cloudflare products, give your agent
+> [Cloudflare's own skills and documentation search](https://developers.cloudflare.com/agent-setup/). In our last test,
+> Claude Opus 5.6 and Sonnet 5.6 had those and no FlarePlan. We asked for 25 needs of one invented project, each in one
+> plain line. They used the best product, named a better one or the limits of their choice, or asked back in 98 of 100
+> sessions. Codex did so in 19 of 25. On 18 needs, one sentence in `AGENTS.md` that told it to look the products up first
+> raised that from 14 to 18. Smaller models were not in that test. See
+> [the measurements and their limits](https://github.com/ojungo69/flareplan/blob/98a2be2a98345601c22837ddf1126e19009e399f/docs/evidence.md).
+>
+> Three habits from this project need no software:
+>
+> - Write the facts that decide a choice into your project's README: who uses it, how much, how fast and what it may cost.
+> - Call a job that runs without a person done only when a failure and a missed run both reach somebody.
+> - Check the reasons behind old decisions about once a month. [These steps](https://github.com/ojungo69/flareplan/blob/98a2be2a98345601c22837ddf1126e19009e399f/plugin/skills/flareplan/SKILL.md)
+>   put a paragraph into `AGENTS.md` that makes an agent offer the check. Close versions of them were tested on
+>   invented projects. They were never released.
+
 [![CI](https://github.com/ojungo69/flareplan/actions/workflows/ci.yml/badge.svg)](https://github.com/ojungo69/flareplan/actions/workflows/ci.yml) [![Public sources](https://github.com/ojungo69/flareplan/actions/workflows/product-index.yml/badge.svg)](https://github.com/ojungo69/flareplan/actions/workflows/product-index.yml)
 
 **Find the Cloudflare service your coding agent might miss.** FlarePlan compares your current stack with
