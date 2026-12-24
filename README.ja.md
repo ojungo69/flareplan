@@ -2,6 +2,17 @@
 
 [English](README.md) · [日本語](README.ja.md) · [リリース](https://github.com/ojungo69/flareplan/releases) · [Apache 2.0](LICENSE)
 
+> [!IMPORTANT]
+> **FlarePlanは2026年12月24日に終了しました。これからは、Cloudflare公式の道具を使ってください。** FlarePlanの更新と修正は、セキュリティの修正も含めて、もう行いません。この枠より下は、v0.10.1を公開した時の説明です。
+>
+> Cloudflareの製品を選ぶには、エージェントに[Cloudflare公式のスキルと文書検索](https://developers.cloudflare.com/agent-setup/)を入れてください。最後の試験では、FlarePlanを入れず、この公式の道具を入れたClaude Opus 5.6とSonnet 5.6に、架空のプロジェクト1つの25の用事を、それぞれ一行だけで頼みました。100回中98回で、最適な製品を使うか、より良い製品や選んだものの限界を伝えるか、聞き返しました。Codexは25回中19回でした。先に製品を調べるよう`AGENTS.md`に1文を足すと、18の用事で14回から18回に増えました。小さなモデルは、この試験に入れていません。[測った結果と限界](https://github.com/ojungo69/flareplan/blob/98a2be2a98345601c22837ddf1126e19009e399f/docs/evidence.md)（英語）
+>
+> このプロジェクトで分かった3つの習慣は、プログラムがなくても続けられます。
+>
+> - 選択を左右する事実を、プロジェクトのREADMEに書く。だれが使うか、どれだけの量か、どれだけ速くか、いくらまでか。
+> - 人が見ていない所で動く仕事は、失敗した時と動かなかった時の両方が人に届いて、初めて完成とする。
+> - 昔の判断の理由を、月に1度ほど点検する。[この手順](https://github.com/ojungo69/flareplan/blob/98a2be2a98345601c22837ddf1126e19009e399f/plugin/skills/flareplan/SKILL.md)（英語）で`AGENTS.md`に[短い文章](https://github.com/ojungo69/flareplan/blob/98a2be2a98345601c22837ddf1126e19009e399f/plugin/skills/flareplan/paragraph.ja.md)を入れると、エージェントが点検を申し出ます。ほぼ同じ文を架空のプロジェクトで試験しましたが、公開版には入っていません。
+
 [![CI](https://github.com/ojungo69/flareplan/actions/workflows/ci.yml/badge.svg)](https://github.com/ojungo69/flareplan/actions/workflows/ci.yml) [![公式情報の取得状況](https://github.com/ojungo69/flareplan/actions/workflows/product-index.yml/badge.svg)](https://github.com/ojungo69/flareplan/actions/workflows/product-index.yml)
 
 **いつもの構成から漏れるCloudflareの選択肢を見つける。** FlarePlanは、今の構成をどこまで残せるか、新しい製品を組み合わせると何が変わるかを比較するOSSです。プロジェクトの要件と契約プランを、公式資料や新しい発表と照らし合わせます。

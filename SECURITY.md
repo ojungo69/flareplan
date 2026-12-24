@@ -1,5 +1,7 @@
 # Security policy
 
+FlarePlan was retired on December 24, 2026. No version gets fixes any more. The rest of this page shows the policy as it was.
+
 FlarePlan reads your project's code and your Cloudflare account listings, and keeps private state on your machine. It
 promises never to change an account, never to run the project's code or configuration, and never to print a secret.
 A way to break one of those promises is a vulnerability.
@@ -31,4 +33,4 @@ minimal reproduction. Use fake values in it: no real account IDs, tokens or priv
 
 ## Supported versions
 
-Only the latest release gets security fixes.
+None.
